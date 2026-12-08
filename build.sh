@@ -53,6 +53,11 @@ CLEAN_MODE=0
 CLEAN_ALL=0
 REUSE_LAST=0
 
+# 命令行显式给过的值：配置文件 / last.conf 加载后要再用它盖回去。
+# 不能靠"变量非空"判断——ROOTFS_TYPE 之类的默认值永远非空，
+# 那样会把 desktop 悄悄重置成 server。
+declare -A CLI_VAL=()
+
 # 阶段开关（由 BUILD_TARGET 推导，--skip-* 可再关闭）
 DO_UBOOT=0
 DO_KERNEL=0
@@ -127,16 +132,16 @@ fi
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --device)          DEVICE="${2:?}"; shift 2 ;;
-        --target)          BUILD_TARGET="${2:?}"; shift 2 ;;
-        --uboot-version)   UBOOT_VERSION="${2:?}"; shift 2 ;;
-        --kernel-version)  KERNEL_VERSION="${2:?}"; shift 2 ;;
-        --rootfs-version)  ROOTFS_VERSION="${2:?}"; shift 2 ;;
-        --rootfs-type)     ROOTFS_TYPE="${2:?}"; shift 2 ;;
+        --device)          DEVICE="${2:?}"; CLI_VAL[DEVICE]="$DEVICE"; shift 2 ;;
+        --target)          BUILD_TARGET="${2:?}"; CLI_VAL[BUILD_TARGET]="$BUILD_TARGET"; shift 2 ;;
+        --uboot-version)   UBOOT_VERSION="${2:?}"; CLI_VAL[UBOOT_VERSION]="$UBOOT_VERSION"; shift 2 ;;
+        --kernel-version)  KERNEL_VERSION="${2:?}"; CLI_VAL[KERNEL_VERSION]="$KERNEL_VERSION"; shift 2 ;;
+        --rootfs-version)  ROOTFS_VERSION="${2:?}"; CLI_VAL[ROOTFS_VERSION]="$ROOTFS_VERSION"; shift 2 ;;
+        --rootfs-type)     ROOTFS_TYPE="${2:?}"; CLI_VAL[ROOTFS_TYPE]="$ROOTFS_TYPE"; shift 2 ;;
         --rootfs-dir)      ROOTFS_DIR_OPT="${2:?}"; shift 2 ;;
-        --username)        TARGET_USER_NAME="${2:?}"; shift 2 ;;
+        --username)        TARGET_USER_NAME="${2:?}"; CLI_VAL[TARGET_USER_NAME]="$TARGET_USER_NAME"; shift 2 ;;
         --password)        TARGET_PASS="${2:?}"; shift 2 ;;
-        --jobs)            JOBS="${2:?}"; shift 2 ;;
+        --jobs)            JOBS="${2:?}"; CLI_VAL[JOBS]="$JOBS"; shift 2 ;;
         --config)          CONFIG_IN="${2:?}"; shift 2 ;;
         --skip-rootfs)     SKIP_ROOTFS=1; shift ;;
         --skip-overlay)    SKIP_OVERLAY=1; shift ;;
@@ -157,6 +162,14 @@ while [ $# -gt 0 ]; do
         *) die "unknown option: $1 (see --help)" ;;
     esac
 done
+
+# 配置文件 / last.conf 加载完之后，把命令行显式给过的值盖回去
+_apply_cli_overrides() {
+    local _v
+    for _v in "${!CLI_VAL[@]}"; do
+        printf -v "$_v" '%s' "${CLI_VAL[$_v]}"
+    done
+}
 
 # ----------------------------------------------------------------- clean 子命令
 # 公共：chroot 异常退出会留下 proc/sys/dev 挂载点，不先卸掉就删不掉
@@ -326,6 +339,8 @@ if [ -n "$CONFIG_IN" ]; then
     [ -f "$CONFIG_IN" ] || die "config file not found: $CONFIG_IN"
     # shellcheck disable=SC1090
     . "$CONFIG_IN"
+    # 配置文件里的值不能压过命令行显式参数
+    _apply_cli_overrides
     log_info "loaded build config: $CONFIG_IN"
     # 配置里带 DEVICE 时立刻读板级配置，命令行 --device 已在预扫阶段读过
     if [ -n "$DEVICE" ]; then
@@ -490,21 +505,14 @@ $_last_summary
 
 Build with this config now, or choose again?
 (Build = reuse and start building, Cancel = pick device/version again)"; then
-        # 命令行显式给过的值优先，其余从上次配置补上
-        declare -A _CLI_SAVED=()
-        for _v in DEVICE BUILD_TARGET UBOOT_VERSION KERNEL_VERSION \
-                  ROOTFS_VERSION ROOTFS_TYPE TARGET_USER_NAME JOBS; do
-            if [ -n "${!_v:-}" ]; then _CLI_SAVED["$_v"]="${!_v}"; fi
-        done
-        _user_from_cli="${_CLI_SAVED[TARGET_USER_NAME]:-}"
         # shellcheck disable=SC1090
         . "$LAST_CONF"
-        # 配置里存的是 TARGET_USER，映射回内部变量名
-        if [ -n "${TARGET_USER:-}" ] && [ -z "$_user_from_cli" ]; then
+        # 配置里存的是 TARGET_USER，映射回内部变量名；命令行 --username 优先
+        if [ -n "${TARGET_USER:-}" ] && [ -z "${CLI_VAL[TARGET_USER_NAME]:-}" ]; then
             TARGET_USER_NAME="$TARGET_USER"
         fi
-        for _v in "${!_CLI_SAVED[@]}"; do printf -v "$_v" '%s' "${_CLI_SAVED[$_v]}"; done
-        unset _v _CLI_SAVED _user_from_cli
+        # 命令行显式给过的值盖回文件值，其余沿用文件
+        _apply_cli_overrides
         REUSE_LAST=1
         # 复用上次配置时 DEVICE 来自文件，同样要读一次 board.conf
         if [ -n "$DEVICE" ]; then
@@ -649,22 +657,26 @@ UBOOT_VERSION="${UBOOT_VERSION:-$(_old_val UBOOT_VERSION)}"
 KERNEL_VERSION="${KERNEL_VERSION:-$(_old_val KERNEL_VERSION)}"
 unset -f _old_val
 
-{
-    echo "# hh-devices build config"
-    echo "# generated: $(date '+%Y-%m-%d %H:%M:%S')"
-    printf 'BUILD_TARGET=%q\n'  "$BUILD_TARGET"
-    printf 'DEVICE=%q\n'        "$DEVICE"
-    printf 'UBOOT_VERSION=%q\n' "$UBOOT_VERSION"
-    printf 'KERNEL_VERSION=%q\n' "$KERNEL_VERSION"
-    printf 'ROOTFS_VERSION=%q\n' "$ROOTFS_VERSION"
-    printf 'ROOTFS_TYPE=%q\n'   "$ROOTFS_TYPE"
-    printf 'TARGET_USER=%q\n'   "$TARGET_USER_NAME"
-    printf 'TARGET_HOSTNAME=%q\n' "$TARGET_HOSTNAME"
-    printf 'BOARD_ARCH=%q\n'    "${BOARD_ARCH:-}"
-    printf 'JOBS=%q\n'          "$JOBS"
-} >"$CONFIG_OUT"
-cp -f "$CONFIG_OUT" "$OUT_DIR/configs/last.conf"
-log_info "build config saved: $CONFIG_OUT"
+if [ "$DRY_RUN" = 1 ]; then
+    log_info "[dry-run] build config not saved (would be $CONFIG_OUT)"
+else
+    {
+        echo "# hh-devices build config"
+        echo "# generated: $(date '+%Y-%m-%d %H:%M:%S')"
+        printf 'BUILD_TARGET=%q\n'  "$BUILD_TARGET"
+        printf 'DEVICE=%q\n'        "$DEVICE"
+        printf 'UBOOT_VERSION=%q\n' "$UBOOT_VERSION"
+        printf 'KERNEL_VERSION=%q\n' "$KERNEL_VERSION"
+        printf 'ROOTFS_VERSION=%q\n' "$ROOTFS_VERSION"
+        printf 'ROOTFS_TYPE=%q\n'   "$ROOTFS_TYPE"
+        printf 'TARGET_USER=%q\n'   "$TARGET_USER_NAME"
+        printf 'TARGET_HOSTNAME=%q\n' "$TARGET_HOSTNAME"
+        printf 'BOARD_ARCH=%q\n'    "${BOARD_ARCH:-}"
+        printf 'JOBS=%q\n'          "$JOBS"
+    } >"$CONFIG_OUT"
+    cp -f "$CONFIG_OUT" "$OUT_DIR/configs/last.conf"
+    log_info "build config saved: $CONFIG_OUT"
+fi
 
 # ----------------------------------------------------------------- 计划确认
 STAGE_LIST=""
