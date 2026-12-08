@@ -31,6 +31,39 @@ if [ -f "$CONFIG_FILE" ]; then
     . "$CONFIG_FILE"
 fi
 
+# ----------------------------------------------------------------- 板级配置
+# devices/<board>/board.conf 覆盖 config/build.conf 的同名字段，
+# 没写的字段沿用公共值。各脚本在解析出 --device 之后调用。
+BOARD_CONF=""
+load_board_conf() {
+    local dev="${1:-}"
+    [ -n "$dev" ] || return 0
+    BOARD_CONF="$DEVICES_DIR/$dev/board.conf"
+    [ -f "$BOARD_CONF" ] || return 0
+
+    # shellcheck disable=SC1090
+    . "$BOARD_CONF"
+
+    # BOARD_ARCH 是组合简写：一次决定 ARCH / CROSS_COMPILE / UBUNTU_ARCH，
+    # 避免三者配错组合（例如 arm64 内核配 armhf 用户态）
+    case "${BOARD_ARCH:-}" in
+        "") ;;
+        armhf)
+            ARCH=arm
+            CROSS_COMPILE=arm-linux-gnueabihf-
+            UBUNTU_ARCH=armhf
+            ;;
+        arm64)
+            ARCH=arm64
+            CROSS_COMPILE=aarch64-linux-gnu-
+            UBUNTU_ARCH=arm64
+            ;;
+        *)
+            die "board.conf($dev): unknown BOARD_ARCH='${BOARD_ARCH}' (expected armhf|arm64)"
+            ;;
+    esac
+}
+
 DRY_RUN="${DRY_RUN:-0}"
 
 # ----------------------------------------------------------------- 日志
@@ -205,6 +238,16 @@ rootfs_path() {
     local arch="${3:-$UBUNTU_ARCH}"
     printf '%s/rootfs/ubuntu-%s-%s-%s\n' "$OUT_DIR" "$ver" "$type" "$arch"
 }
+
+# 板级 rootfs 配置目录（overlay / packages.list / setup.sh / files.map）
+device_rootfs_conf_dir() { printf '%s/%s/rootfs\n' "$DEVICES_DIR" "$1"; }
+
+# 板级 rootfs 成品目录（基础包解压 + overlay + 个性化后的结果）
+device_rootfs_dir() { printf '%s/%s/rootfs\n' "$OUT_DIR" "$1"; }
+
+# 基础包归档（tar.gz）及其"配方单"（记录构建配方，判断是否需要重做）
+rootfs_tar_path()   { printf '%s/rootfs/ubuntu-%s-%s-%s.tar.gz' "$OUT_DIR" "$2" "$1" "$3"; }
+rootfs_stamp_path() { printf '%s.stamp' "$(rootfs_tar_path "$@")"; }
 
 # 板级硬件/逆向资料目录：devices/<board>/hardware（脚本只读，不写入）
 board_hw_dir() { printf '%s/%s/hardware\n' "$DEVICES_DIR" "$1"; }

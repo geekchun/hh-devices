@@ -1,0 +1,18 @@
+[Unit]
+Description=USB RNDIS gadget (teclast-a10t)
+Documentation=man:configfs(5)
+# configfs 由 systemd 自动挂载；等它出现再跑
+Requires=sys-kernel-config.mount
+After=sys-kernel-config.mount
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/hh-usb-gadget.sh
+# 枚举失败时不要拖住启动
+SuccessExitStatus=0
+
+[Install]
+WantedBy=multi-user.target

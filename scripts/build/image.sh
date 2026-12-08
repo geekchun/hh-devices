@@ -28,7 +28,9 @@ ROOTFS_OPT=""
 UBOOT_OPT=""
 KERNEL_OPT=""
 DTB_OPT=""
-SIZE_MIB=0
+# 板级 board.conf 的默认值（命令行 --dtb / --size 仍然优先）
+BOARD_DTB_NAME="${DTB_NAME:-}"
+SIZE_MIB="${IMAGE_SIZE_MIB:-0}"
 BOOT_MIB=16
 ROOT_DEV="/dev/mmcblk0p2"
 CONSOLE="ttyS0,115200"
@@ -72,6 +74,7 @@ done
 
 [ -n "$DEVICE" ] || die "missing --device"
 device_exists "$DEVICE" || die "board not found: $DEVICES_DIR/$DEVICE"
+load_board_conf "$DEVICE"
 
 UBOOT_DIR="${UBOOT_OPT:-$(uboot_out_dir "$DEVICE")}"
 KERNEL_DIR="${KERNEL_OPT:-$(kernel_out_dir "$DEVICE")}"
@@ -102,15 +105,22 @@ unset _n
 [ -n "$KERNEL_IMAGE" ] \
     || die "no kernel image (zImage/Image) in $KERNEL_DIR (build the kernel stage first)"
 
-# rootfs: 未指定时取 out/rootfs/ 下唯一的 ubuntu-* 目录
+# rootfs: 优先用板级目录 out/<board>/rootfs（基础包 + overlay 的成品），
+# 没指定且板级目录不存在时，退回 out/rootfs/ 下唯一的 ubuntu-* 目录
 if [ -z "$ROOTFS_OPT" ]; then
-    shopt -s nullglob
-    CANDIDATES=("$OUT_DIR"/rootfs/ubuntu-*)
-    shopt -u nullglob
-    [ "${#CANDIDATES[@]}" -gt 0 ] || die "no rootfs found under $OUT_DIR/rootfs (build the rootfs stage first)"
-    [ "${#CANDIDATES[@]}" -eq 1 ] \
-        || die "more than one rootfs found, pick one with --rootfs: ${CANDIDATES[*]}"
-    ROOTFS_OPT="${CANDIDATES[0]}"
+    BOARD_ROOTFS="$(device_rootfs_dir "$DEVICE")"
+    if [ -d "$BOARD_ROOTFS/etc" ]; then
+        ROOTFS_OPT="$BOARD_ROOTFS"
+    else
+        shopt -s nullglob
+        CANDIDATES=("$OUT_DIR"/rootfs/ubuntu-*)
+        shopt -u nullglob
+        [ "${#CANDIDATES[@]}" -gt 0 ] \
+            || die "no board rootfs at $BOARD_ROOTFS and no base rootfs under $OUT_DIR/rootfs"
+        [ "${#CANDIDATES[@]}" -eq 1 ] \
+            || die "more than one rootfs found, pick one with --rootfs: ${CANDIDATES[*]}"
+        ROOTFS_OPT="${CANDIDATES[0]}"
+    fi
 fi
 
 SRC_ROOTFS="$ROOTFS_OPT"
@@ -118,6 +128,11 @@ SRC_ROOTFS="$ROOTFS_OPT"
 [ -d "$SRC_ROOTFS/etc" ] || die "not a root filesystem (no /etc): $SRC_ROOTFS"
 
 # dtb: 优先文件名含设备名，其次整个 dtbs/ 只有一棵树时直接用它
+# board.conf 的 DTB_NAME 可能只是文件名，补成 kernel 产物里的完整路径
+[ -n "$DTB_OPT" ] || DTB_OPT="$BOARD_DTB_NAME"
+if [ -n "$DTB_OPT" ] && [ ! -f "$DTB_OPT" ] && [ -f "$KERNEL_DIR/dtbs/$(basename "$DTB_OPT")" ]; then
+    DTB_OPT="$KERNEL_DIR/dtbs/$(basename "$DTB_OPT")"
+fi
 DTB=""
 if [ -n "$DTB_OPT" ]; then
     DTB="$DTB_OPT"

@@ -79,9 +79,45 @@ if [ -n "$PKGS_EXTRA" ]; then
     log_info "extra packages: $PKGS_EXTRA"
 fi
 
+# ----------------------------------------------------------------- 配方单
+# 基础包 = 目录 + tar.gz + .stamp。stamp 记录"这份包是怎么做出来的"，
+# 配方不变就直接复用；绝不靠"文件在不在"判断（那样改了包列表也不会重建）。
+ROOTFS_RECIPE_VER=1     # 改动下面 setup 脚本的逻辑时手动 +1
+TAR_FILE="$OUT_DIR/rootfs/ubuntu-${VERSION}-${TYPE}-${ARCH_OPT}.tar.gz"
+STAMP_FILE="$TAR_FILE.stamp"
+
+_rootfs_recipe() {
+    printf 'recipe_ver=%s\n'   "$ROOTFS_RECIPE_VER"
+    printf 'ubuntu=%s\n'       "$VERSION"
+    printf 'release=%s\n'      "$UBUNTU_RELEASE"
+    printf 'arch=%s\n'         "$ARCH_OPT"
+    printf 'type=%s\n'         "$TYPE"
+    printf 'mirror=%s\n'       "$UBUNTU_MIRROR"
+    printf 'base_url=%s\n'     "$BASE_URL"
+    printf 'pkgs=%s\n'         "$PKGS"
+    printf 'pkgs_extra=%s\n'   "$PKGS_EXTRA"
+}
+RECIPE="$(_rootfs_recipe)"
+
+RECIPE_FRESH=0
+if [ "$MAKE_TAR" = 1 ] && [ "$FORCE" != 1 ] && [ -s "$TAR_FILE" ] \
+    && [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$RECIPE" ]; then
+    RECIPE_FRESH=1
+fi
+
 if [ "$DRY_RUN" = 1 ]; then
-    log_info "[dry-run] download $URL"
-    log_info "[dry-run] extract into $DIR and install the package set above inside chroot"
+    if [ "$RECIPE_FRESH" = 1 ]; then
+        log_info "[dry-run] base rootfs is up to date, nothing to do: $TAR_FILE"
+    else
+        log_info "[dry-run] recipe changed or archive missing, would rebuild $TAR_FILE"
+        log_info "[dry-run] download $URL"
+        log_info "[dry-run] extract into $DIR and install the package set above inside chroot"
+    fi
+    exit 0
+fi
+
+if [ "$RECIPE_FRESH" = 1 ]; then
+    log_success "base rootfs is up to date (recipe unchanged): $TAR_FILE"
     exit 0
 fi
 
@@ -107,6 +143,9 @@ fi
 if [ -d "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
     if [ "$FORCE" = 1 ]; then
         log_warn "$DIR already exists, rebuilding because of --force"
+        safe_rmrf "$DIR"
+    elif [ "$MAKE_TAR" = 1 ]; then
+        log_warn "base rootfs recipe changed, rebuilding $DIR"
         safe_rmrf "$DIR"
     else
         die "$DIR already exists and is not empty (use --force to rebuild)"
@@ -210,11 +249,13 @@ run_root rm -f "$DIR/usr/bin/qemu-arm-static" "$DIR/usr/bin/qemu-aarch64-static"
 unmount_chroot_env
 
 if [ "$MAKE_TAR" = 1 ]; then
-    TAR_FILE="$OUT_DIR/rootfs/ubuntu-${VERSION}-${TYPE}-${ARCH_OPT}.tar.gz"
     log_info "packing $TAR_FILE"
     run_root mkdir -p "$OUT_DIR/rootfs"
-    run_root tar --numeric-owner -C "$OUT_DIR/rootfs" -czf "$TAR_FILE" "$(basename "$DIR")"
+    run_root tar --numeric-owner --xattrs --xattrs-include='*' --acls \
+        -C "$OUT_DIR/rootfs" -czf "$TAR_FILE" "$(basename "$DIR")"
+    printf '%s\n' "$RECIPE" >"$STAMP_FILE"
     log_success "rootfs archive: $TAR_FILE"
+    log_info "recipe stamp    : $STAMP_FILE"
 fi
 
 log_success "rootfs build finished: $DIR"

@@ -72,12 +72,13 @@ done
 [ -n "$DEVICE" ]  || die "missing --device"
 [ -n "$VERSION" ] || die "missing --version"
 device_exists "$DEVICE" || die "board not found: $DEVICES_DIR/$DEVICE"
+load_board_conf "$DEVICE"
 
 BRANCH="${DEVICE}-${VERSION}"
 SRC="${SRC_OPT:-$SRC_DIR/kernel-${DEVICE}-${VERSION}}"
 OUT="${OUT_OPT:-$(kernel_out_dir "$DEVICE")}"
 OBJ="${OBJ_OPT:-$(kernel_obj_dir "$DEVICE")}"
-DEFCONFIG="${DEFCONFIG:-$(defconfig_name "$DEVICE")}"
+DEFCONFIG="${DEFCONFIG:-${KERNEL_DEFCONFIG:-$(defconfig_name "$DEVICE")}}"
 
 # 内核镜像名随架构变化：arm32 用 zImage，arm64 等用 Image
 case "$ARCH" in

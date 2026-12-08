@@ -40,6 +40,7 @@ ROOTFS_DIR_OPT=""
 TARGET_USER_NAME="${TARGET_USER:-geekchun}"
 TARGET_PASS="${HH_TARGET_PASSWORD:-}"
 SKIP_ROOTFS=0
+SKIP_OVERLAY=0
 SKIP_UBOOT=0
 SKIP_KERNEL=0
 SKIP_MODULES=0
@@ -55,6 +56,7 @@ REUSE_LAST=0
 DO_UBOOT=0
 DO_KERNEL=0
 DO_ROOTFS=0
+DO_OVERLAY=0
 DO_MODULES=0
 DO_IMAGE=0
 
@@ -77,6 +79,7 @@ Options:
   --jobs N                 parallel build jobs
   --config FILE            load a previously saved build config
   --skip-rootfs            skip the rootfs stage
+  --skip-overlay           skip the per-board rootfs overlay stage
   --skip-kernel            skip the kernel stage
   --skip-uboot             skip the u-boot stage
   --skip-modules           skip the module install stage
@@ -102,6 +105,22 @@ EOF
     exit 0
 }
 
+# 板级配置优先于公共配置：先预扫 --device 把 board.conf 读进来，
+# 再走正常参数解析，这样命令行仍然能覆盖板级值
+for ((_i = 1; _i <= $#; _i++)); do
+    if [ "${!_i}" = "--device" ]; then
+        _j=$((_i + 1))
+        if [ "$_j" -le $# ]; then load_board_conf "${!_j}"; fi
+        break
+    fi
+done
+unset _i _j
+
+# board.conf 可能改了 TARGET_USER，重新取一次默认值（--username 仍在后面覆盖）
+if [ -n "${TARGET_USER:-}" ]; then
+    TARGET_USER_NAME="$TARGET_USER"
+fi
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --device)          DEVICE="${2:?}"; shift 2 ;;
@@ -116,6 +135,7 @@ while [ $# -gt 0 ]; do
         --jobs)            JOBS="${2:?}"; shift 2 ;;
         --config)          CONFIG_IN="${2:?}"; shift 2 ;;
         --skip-rootfs)     SKIP_ROOTFS=1; shift ;;
+        --skip-overlay)    SKIP_OVERLAY=1; shift ;;
         --skip-kernel)     SKIP_KERNEL=1; shift ;;
         --skip-uboot)      SKIP_UBOOT=1; shift ;;
         --skip-modules)    SKIP_MODULES=1; shift ;;
@@ -188,8 +208,15 @@ fi
 # ----------------------------------------------------------------- 依赖安装
 install_deps() {
     local missing=() p st
+    local deps=("${BUILD_DEPS[@]}")
 
-    for p in "${BUILD_DEPS[@]}"; do
+    # 交叉工具链随目标架构走（board.conf 的 BOARD_ARCH 决定 ARCH）
+    case "$ARCH" in
+        arm)   deps+=(gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf) ;;
+        arm64) deps+=(gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu) ;;
+    esac
+
+    for p in "${deps[@]}"; do
         st="$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)"
         case "$st" in
             *"install ok installed"*) ;;
@@ -238,7 +265,7 @@ fi
 # ----------------------------------------------------------------- 编译类目 -> 阶段
 resolve_stages() {
     local target="$1"
-    DO_UBOOT=0; DO_KERNEL=0; DO_ROOTFS=0; DO_MODULES=0; DO_IMAGE=0
+    DO_UBOOT=0; DO_KERNEL=0; DO_ROOTFS=0; DO_OVERLAY=0; DO_MODULES=0; DO_IMAGE=0
     case "$target" in
         full)    DO_UBOOT=1; DO_KERNEL=1; DO_ROOTFS=1; DO_MODULES=1; DO_IMAGE=1 ;;
         uboot)   DO_UBOOT=1 ;;
@@ -254,6 +281,12 @@ resolve_stages() {
     if [ "$SKIP_ROOTFS" = 1 ]; then DO_ROOTFS=0; fi
     if [ "$SKIP_MODULES" = 1 ]; then DO_MODULES=0; fi
     if [ "$SKIP_IMAGE" = 1 ]; then DO_IMAGE=0; fi
+
+    # 板级 rootfs（基础包 + overlay）是 modules/image 的输入，自动带上
+    if [ "$DO_ROOTFS" = 1 ] || [ "$DO_MODULES" = 1 ] || [ "$DO_IMAGE" = 1 ]; then
+        DO_OVERLAY=1
+    fi
+    if [ "$SKIP_OVERLAY" = 1 ]; then DO_OVERLAY=0; fi
 }
 
 # ----------------------------------------------------------------- 交互选择
@@ -486,11 +519,14 @@ if [ "$DO_KERNEL" = 1 ]; then
     require_branch "$KERNEL_REPO" "$DEVICE" "$KERNEL_VERSION" "kernel"
 fi
 
-ROOTFS_DIR_PATH="${ROOTFS_DIR_OPT:-$(rootfs_path "$ROOTFS_TYPE" "$ROOTFS_VERSION" "$UBUNTU_ARCH")}"
+# 板级 rootfs：out/<board>/rootfs（基础包解压 + overlay 后的成品）
+ROOTFS_DIR_PATH="${ROOTFS_DIR_OPT:-$(device_rootfs_dir "$DEVICE")}"
+# 公共基础包：out/rootfs/ubuntu-<ver>-<type>-<arch>.tar.gz
+ROOTFS_BASE_TAR="${ROOTFS_BASE_TAR:-$(rootfs_tar_path "$ROOTFS_TYPE" "$ROOTFS_VERSION" "$UBUNTU_ARCH")}"
 
-if [ "$DO_MODULES" = 1 ] && [ "$DO_ROOTFS" = 0 ]; then
+if [ "$DO_MODULES" = 1 ] && [ "$DO_OVERLAY" = 0 ]; then
     [ -d "$ROOTFS_DIR_PATH" ] \
-        || die "rootfs not found: $ROOTFS_DIR_PATH (build it first, or pass --rootfs-type/--rootfs-dir)"
+        || die "board rootfs not found: $ROOTFS_DIR_PATH (run the overlay stage first, or drop --skip-overlay)"
 fi
 
 if [ "$DO_IMAGE" = 1 ] && [ "$DO_UBOOT" = 0 ]; then
@@ -542,6 +578,8 @@ unset -f _old_val
     printf 'ROOTFS_VERSION=%q\n' "$ROOTFS_VERSION"
     printf 'ROOTFS_TYPE=%q\n'   "$ROOTFS_TYPE"
     printf 'TARGET_USER=%q\n'   "$TARGET_USER_NAME"
+    printf 'TARGET_HOSTNAME=%q\n' "$TARGET_HOSTNAME"
+    printf 'BOARD_ARCH=%q\n'    "${BOARD_ARCH:-}"
     printf 'JOBS=%q\n'          "$JOBS"
 } >"$CONFIG_OUT"
 cp -f "$CONFIG_OUT" "$OUT_DIR/configs/last.conf"
@@ -552,6 +590,7 @@ STAGE_LIST=""
 if [ "$DO_UBOOT" = 1 ];   then STAGE_LIST+="uboot "; fi
 if [ "$DO_KERNEL" = 1 ];  then STAGE_LIST+="kernel "; fi
 if [ "$DO_ROOTFS" = 1 ];  then STAGE_LIST+="rootfs "; fi
+if [ "$DO_OVERLAY" = 1 ]; then STAGE_LIST+="overlay "; fi
 if [ "$DO_MODULES" = 1 ]; then STAGE_LIST+="modules "; fi
 if [ "$DO_IMAGE" = 1 ];   then STAGE_LIST+="image"; fi
 
@@ -560,7 +599,11 @@ Device      : $DEVICE
 u-boot      : ${UBOOT_VERSION:-<not used>}
 kernel      : ${KERNEL_VERSION:-<not used>}
 rootfs      : Ubuntu $ROOTFS_VERSION $UBUNTU_ARCH / $ROOTFS_TYPE
+rootfs base : $ROOTFS_BASE_TAR
 rootfs dir  : $ROOTFS_DIR_PATH
+arch        : $ARCH / $UBUNTU_ARCH ($CROSS_COMPILE)
+hostname    : $TARGET_HOSTNAME
+board conf  : ${BOARD_CONF:-<none>}
 image       : $OUT_DIR/$DEVICE/image/${DEVICE}-tfcard.img (size auto)
 accounts    : root + $TARGET_USER_NAME
 jobs        : $JOBS
@@ -586,6 +629,8 @@ export TARGET_ROOT_PASSWORD="$TARGET_PASS"
 export TARGET_USER_PASSWORD="$TARGET_PASS"
 export TARGET_HOSTNAME
 export DRY_RUN
+# 板级 board.conf 可能改了这些，子脚本（kernel/uboot/rootfs/image）要能看到
+export ARCH CROSS_COMPILE UBUNTU_ARCH
 
 TOTAL_STAGES=0
 STAGE_IDX=0
@@ -656,13 +701,21 @@ if [ "$DO_KERNEL" = 1 ]; then
 fi
 
 if [ "$DO_ROOTFS" = 1 ]; then
-    next_stage "rootfs"
+    next_stage "rootfs base"
     "$BUILD_SCRIPTS_DIR/rootfs.sh" \
         --type "$ROOTFS_TYPE" \
         --version "$ROOTFS_VERSION" \
-        --dir "$ROOTFS_DIR_PATH" \
-        --force \
+        --dir "$(rootfs_path "$ROOTFS_TYPE" "$ROOTFS_VERSION" "$UBUNTU_ARCH")" \
         || build_fail "rootfs"
+fi
+
+if [ "$DO_OVERLAY" = 1 ]; then
+    next_stage "rootfs overlay ($DEVICE)"
+    "$BUILD_SCRIPTS_DIR/rootfs-overlay.sh" \
+        --device "$DEVICE" \
+        --base-tar "$ROOTFS_BASE_TAR" \
+        --out "$ROOTFS_DIR_PATH" \
+        || build_fail "rootfs overlay"
 fi
 
 if [ "$DO_MODULES" = 1 ]; then

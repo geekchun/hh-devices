@@ -56,12 +56,13 @@ done
 [ -n "$DEVICE" ]  || die "missing --device"
 [ -n "$VERSION" ] || die "missing --version"
 device_exists "$DEVICE" || die "board not found: $DEVICES_DIR/$DEVICE"
+load_board_conf "$DEVICE"
 
 BRANCH="${DEVICE}-${VERSION}"
 SRC="${SRC_OPT:-$SRC_DIR/uboot-${DEVICE}-${VERSION}}"
 OUT="${OUT_OPT:-$(uboot_out_dir "$DEVICE")}"
 OBJ="${OBJ_OPT:-$(uboot_obj_dir "$DEVICE")}"
-DEFCONFIG="${DEFCONFIG:-$(defconfig_name "$DEVICE")}"
+DEFCONFIG="${DEFCONFIG:-${UBOOT_DEFCONFIG:-$(defconfig_name "$DEVICE")}}"
 
 log_info "u-boot device  : $DEVICE"
 log_info "u-boot version : $VERSION   (branch $BRANCH)"
