@@ -191,8 +191,15 @@ DTB_NAME="$(basename "$DTB")"
 require_cmds dd sfdisk losetup mkfs.vfat mkfs.ext4 mount umount mkimage du sha256sum awk
 
 # ----------------------------------------------------------------- 容量计算
+# 非 dry-run 必须先提权：du 读不进 root 私有目录（/root、/var/lib/private 等 700），
+# 算出的占用会偏小，镜像装不下；后面的 losetup / mkfs / mount 同样需要 root
+if [ "$DRY_RUN" != 1 ] && [ "$(id -u)" -ne 0 ]; then
+    log_info "image packing needs root, re-executing with sudo"
+    exec sudo env DRY_RUN="$DRY_RUN" HH_WORKSPACE="${HH_WORKSPACE:-}" "$0" "$@"
+fi
+
 # rootfs 目录占用 + 20% 余量 + 64MiB 弹性，且不小于 256MiB
-ROOTFS_USED_MIB="$(du -sm --one-file-system "$SRC_ROOTFS" | awk '{print $1}')"
+ROOTFS_USED_MIB="$(du -sm --one-file-system "$SRC_ROOTFS" 2>/dev/null | awk '{print $1}')"
 [ -n "$ROOTFS_USED_MIB" ] || die "cannot measure rootfs size: $SRC_ROOTFS"
 
 if [ "$SIZE_MIB" = 0 ]; then
@@ -221,12 +228,6 @@ log_info "kernel args      : console=$CONSOLE root=$ROOT_DEV rootwait rootfstype
 if [ "$DRY_RUN" = 1 ]; then
     log_info "[dry-run] sfdisk: 1M,${BOOT_MIB}M,c + remaining ext4; u-boot at 8KiB; $KERNEL_IMAGE/dtb/boot.scr -> p1; rootfs -> p2"
     exit 0
-fi
-
-# losetup / mkfs / mount 都是特权操作，非 root 直接以 root 重入
-if [ "$(id -u)" -ne 0 ]; then
-    log_info "image packing needs root, re-executing with sudo"
-    exec sudo env DRY_RUN="$DRY_RUN" HH_WORKSPACE="${HH_WORKSPACE:-}" "$0" "$@"
 fi
 
 # ----------------------------------------------------------------- 清理钩子
