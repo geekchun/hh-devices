@@ -220,8 +220,9 @@ printf '127.0.0.1   localhost\n127.0.1.1   %s\n' "$TARGET_HOSTNAME" \
 if [ -d "$OUT" ]; then
     safe_rmrf "$OUT"
 fi
-run_root mkdir -p "$(dirname "$OUT")"
+mkdir -p "$(dirname "$OUT")"
 run_root mv "$TMP" "$OUT"
-printf '%s\n' "$RECIPE" >"$STAMP"
+# 目录可能是旧构建留下的 root 属主，写指纹统一走 root
+printf '%s\n' "$RECIPE" | run_root tee "$STAMP" >/dev/null
 
 log_success "board rootfs ready: $OUT"

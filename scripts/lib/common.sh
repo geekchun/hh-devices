@@ -296,7 +296,12 @@ ensure_unmounted() {
     for i in 1 2 3 4 5; do
         mountpoint -q "$target" 2>/dev/null || return 0
         log_warn "stale mount detected at $target, trying to unmount"
-        umount -R "$target" 2>/dev/null || umount -l "$target" 2>/dev/null || true
+        if [ "$DRY_RUN" = 1 ]; then
+            log_info "[dry-run] would umount -R $target"
+            return 0
+        fi
+        # 挂载是 sudo 做的，卸载同样需要 root，否则永远卸不掉
+        as_root umount -R "$target" 2>/dev/null || as_root umount -l "$target" 2>/dev/null || true
         sleep 0.3
     done
     if mountpoint -q "$target" 2>/dev/null; then
@@ -312,7 +317,8 @@ mount_chroot_env() {
     rootfs="$(cd "$rootfs" && pwd)"
     require_cmds mount mountpoint
 
-    mkdir -p "$rootfs/proc" "$rootfs/sys" "$rootfs/dev/pts"
+    # rootfs 是 sudo 解压出来的，属主是 root，普通用户在这里 mkdir 会 Permission denied
+    run_root mkdir -p "$rootfs/proc" "$rootfs/sys" "$rootfs/dev/pts"
     # 防止重复挂载叠加（旧脚本的隐患）
     ensure_unmounted "$rootfs/dev/pts"
     ensure_unmounted "$rootfs/dev"
@@ -437,7 +443,8 @@ prepare_cross_chroot() {
         return 0
     fi
 
-    if chroot "$rootfs" /bin/true >/dev/null 2>&1; then
+    # chroot 本身需要 root，非 root 身份探测会永远失败
+    if run_root chroot "$rootfs" /bin/true >/dev/null 2>&1; then
         return 0
     fi
 
@@ -449,6 +456,6 @@ prepare_cross_chroot() {
         run_root update-binfmts --enable "${qemu%-static}" || true
     fi
 
-    chroot "$rootfs" /bin/true >/dev/null 2>&1 \
+    run_root chroot "$rootfs" /bin/true >/dev/null 2>&1 \
         || die "still cannot run ${UBUNTU_ARCH} binaries in chroot; enable binfmt_misc first (update-binfmts --enable ${qemu%-static})"
 }

@@ -223,6 +223,12 @@ if [ "$DRY_RUN" = 1 ]; then
     exit 0
 fi
 
+# losetup / mkfs / mount 都是特权操作，非 root 直接以 root 重入
+if [ "$(id -u)" -ne 0 ]; then
+    log_info "image packing needs root, re-executing with sudo"
+    exec sudo env DRY_RUN="$DRY_RUN" HH_WORKSPACE="${HH_WORKSPACE:-}" "$0" "$@"
+fi
+
 # ----------------------------------------------------------------- 清理钩子
 _IMG_LOOP=""
 _IMG_MOUNTS=()

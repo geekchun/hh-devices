@@ -194,7 +194,16 @@ else
 fi
 
 # ----------------------------------------------------------------- 2. 解压
-if [ -d "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
+# 上次异常退出（Ctrl+C / kill / 断电）可能留下 proc/sys/dev 挂载，
+# 解压前先清掉，避免 tar 写进挂载点
+if [ -d "$DIR" ]; then
+    for _m in dev/pts dev sys proc; do
+        ensure_unmounted "$DIR/$_m"
+    done
+    unset _m
+fi
+
+if [ -d "$DIR" ] && [ -n "$(run_root ls -A "$DIR" 2>/dev/null)" ]; then
     if [ "$FORCE" = 1 ]; then
         log_warn "$DIR already exists, rebuilding because of --force"
         safe_rmrf "$DIR"
@@ -315,10 +324,12 @@ unmount_chroot_env
 
 if [ "$MAKE_TAR" = 1 ]; then
     log_info "packing $TAR_FILE"
-    run_root mkdir -p "$OUT_DIR/rootfs"
+    # 目录用普通权限建（属主是构建用户），tar 本身用 root 写
+    mkdir -p "$OUT_DIR/rootfs"
     run_root tar --numeric-owner --xattrs --xattrs-include='*' --acls \
         -C "$OUT_DIR/rootfs" -czf "$TAR_FILE" "$(basename "$DIR")"
-    printf '%s\n' "$RECIPE" >"$STAMP_FILE"
+    # 目录可能是旧构建留下的 root 属主，写 stamp 统一走 root
+    printf '%s\n' "$RECIPE" | run_root tee "$STAMP_FILE" >/dev/null
     log_success "rootfs archive: $TAR_FILE"
     log_info "recipe stamp    : $STAMP_FILE"
 fi
