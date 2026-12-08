@@ -37,6 +37,8 @@ SIZE_MIB="${IMAGE_SIZE_MIB:-0}"
 BOOT_MIB=16
 ROOT_DEV="/dev/mmcblk0p2"
 CONSOLE="ttyS0,115200"
+# 参数解析会 shift 干净，提权重入时要用原始的一份
+ORIG_ARGS=("$@")
 
 usage() {
     cat <<'EOF'
@@ -195,7 +197,7 @@ require_cmds dd sfdisk losetup mkfs.vfat mkfs.ext4 mount umount mkimage du sha25
 # 算出的占用会偏小，镜像装不下；后面的 losetup / mkfs / mount 同样需要 root
 if [ "$DRY_RUN" != 1 ] && [ "$(id -u)" -ne 0 ]; then
     log_info "image packing needs root, re-executing with sudo"
-    exec sudo env DRY_RUN="$DRY_RUN" HH_WORKSPACE="${HH_WORKSPACE:-}" "$0" "$@"
+    exec sudo env DRY_RUN="$DRY_RUN" HH_WORKSPACE="${HH_WORKSPACE:-}" "$0" "${ORIG_ARGS[@]}"
 fi
 
 # rootfs 目录占用 + 20% 余量 + 64MiB 弹性，且不小于 256MiB
