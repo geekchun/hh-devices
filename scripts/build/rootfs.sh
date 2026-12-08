@@ -1,0 +1,220 @@
+#!/bin/bash
+# ============================================================================
+# scripts/build/rootfs.sh —— 构建 Ubuntu base 目标 rootfs
+#
+# 账号信息通过环境变量传入（避免出现在进程列表里）:
+#   TARGET_HOSTNAME / TARGET_USER / TARGET_ROOT_PASSWORD / TARGET_USER_PASSWORD
+# ============================================================================
+
+_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
+# shellcheck source=../lib/common.sh
+. "$_LIB_DIR/common.sh"
+
+TYPE="server"
+VERSION="$UBUNTU_VERSION"
+ARCH_OPT="$UBUNTU_ARCH"
+DIR=""
+FORCE=0
+MAKE_TAR=1
+
+usage() {
+    cat <<'EOF'
+Usage: rootfs.sh --type server|desktop [options]
+
+  --type TYPE        server (default) | desktop
+  --version V        Ubuntu base version, default 22.04.5
+  --arch ARCH        target arch, default armhf
+  --dir PATH         rootfs directory (default out/rootfs/ubuntu-<ver>-<type>-<arch>)
+  --force            rebuild even if the directory already exists
+  --tar / --no-tar   create / skip the tar.gz archive (default: create)
+
+Account settings are read from the environment:
+  TARGET_HOSTNAME, TARGET_USER, TARGET_ROOT_PASSWORD, TARGET_USER_PASSWORD
+EOF
+    exit 0
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --type)      TYPE="${2:?}"; shift 2 ;;
+        --version)   VERSION="${2:?}"; shift 2 ;;
+        --arch)      ARCH_OPT="${2:?}"; shift 2 ;;
+        --dir)       DIR="${2:?}"; shift 2 ;;
+        --force)     FORCE=1; shift ;;
+        --tar)       MAKE_TAR=1; shift ;;
+        --no-tar)    MAKE_TAR=0; shift ;;
+        -h|--help)   usage ;;
+        *) die "unknown option: $1 (see --help)" ;;
+    esac
+done
+
+case "$TYPE" in
+    server|desktop) ;;
+    *) die "--type must be 'server' or 'desktop', got: $TYPE" ;;
+esac
+
+ARCHIVE="ubuntu-base-${VERSION}-base-${ARCH_OPT}.tar.gz"
+BASE_URL="$UBUNTU_BASE_URL/$VERSION/release"
+URL="$BASE_URL/$ARCHIVE"
+SUMS_URL="$BASE_URL/SHA256SUMS"
+DIR="${DIR:-$(rootfs_path "$TYPE" "$VERSION" "$ARCH_OPT")}"
+
+TARGET_HOSTNAME="${TARGET_HOSTNAME:-JujubePi}"
+TARGET_USER="${TARGET_USER:-}"
+TARGET_ROOT_PASSWORD="${TARGET_ROOT_PASSWORD:-}"
+TARGET_USER_PASSWORD="${TARGET_USER_PASSWORD:-}"
+
+# ----------------------------------------------------------------- 包集合
+PKGS="${ROOTFS_PKGS_BASE[*]}"
+PKGS_EXTRA=""
+if [ "$TYPE" = desktop ]; then
+    PKGS_EXTRA="${ROOTFS_PKGS_DESKTOP[*]}"
+fi
+
+log_info "rootfs type  : $TYPE"
+log_info "ubuntu       : $VERSION ($UBUNTU_RELEASE) / $ARCH_OPT"
+log_info "target dir   : $DIR"
+log_info "base packages: $PKGS"
+if [ -n "$PKGS_EXTRA" ]; then
+    log_info "extra packages: $PKGS_EXTRA"
+fi
+
+if [ "$DRY_RUN" = 1 ]; then
+    log_info "[dry-run] download $URL"
+    log_info "[dry-run] extract into $DIR and install the package set above inside chroot"
+    exit 0
+fi
+
+[ -n "$TARGET_USER" ] || die "TARGET_USER is not set (build.sh asks for it interactively)"
+[ -n "$TARGET_ROOT_PASSWORD" ] || die "TARGET_ROOT_PASSWORD is not set"
+[ -n "$TARGET_USER_PASSWORD" ] || die "TARGET_USER_PASSWORD is not set"
+
+require_cmds wget tar sha256sum cpio
+
+# ----------------------------------------------------------------- 1. 下载
+download "$URL" "$DL_DIR/$ARCHIVE"
+mkdir -p "$DL_DIR"
+if [ ! -s "$DL_DIR/SHA256SUMS-$VERSION" ]; then
+    wget -q -T 30 -O "$DL_DIR/SHA256SUMS-$VERSION" "$SUMS_URL" 2>/dev/null || true
+fi
+if verify_sha256 "$DL_DIR/SHA256SUMS-$VERSION" "$DL_DIR/$ARCHIVE"; then
+    log_success "SHA256 verified"
+else
+    log_warn "cannot verify SHA256 (no SHA256SUMS entry), continuing"
+fi
+
+# ----------------------------------------------------------------- 2. 解压
+if [ -d "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
+    if [ "$FORCE" = 1 ]; then
+        log_warn "$DIR already exists, rebuilding because of --force"
+        safe_rmrf "$DIR"
+    else
+        die "$DIR already exists and is not empty (use --force to rebuild)"
+    fi
+fi
+run_root mkdir -p "$DIR"
+log_info "extracting base rootfs"
+run_root tar -xzf "$DL_DIR/$ARCHIVE" -C "$DIR" --numeric-owner
+
+# ----------------------------------------------------------------- 3. 准备 chroot
+if [ -s /etc/resolv.conf ]; then
+    run_root cp -f /etc/resolv.conf "$DIR/etc/resolv.conf"
+fi
+
+mount_chroot_env "$DIR"
+prepare_cross_chroot "$DIR"
+
+# ----------------------------------------------------------------- 4. 生成 setup 脚本与变量（密码不进 argv/日志）
+ENV_LOCAL="$(mktemp)"
+{
+    printf 'TARGET_HOSTNAME=%q\n' "$TARGET_HOSTNAME"
+    printf 'TARGET_USER=%q\n'     "$TARGET_USER"
+    printf 'ROOT_PASSWORD=%q\n'   "$TARGET_ROOT_PASSWORD"
+    printf 'USER_PASSWORD=%q\n'   "$TARGET_USER_PASSWORD"
+    printf 'MIRROR=%q\n'          "$UBUNTU_MIRROR"
+    printf 'RELEASE=%q\n'         "$UBUNTU_RELEASE"
+    printf 'ROOTFS_TYPE=%q\n'     "$TYPE"
+    printf 'PKGS=%q\n'            "$PKGS"
+    printf 'PKGS_EXTRA=%q\n'      "$PKGS_EXTRA"
+} >"$ENV_LOCAL"
+
+SETUP_LOCAL="$(mktemp)"
+cat >"$SETUP_LOCAL" <<'SETUP_EOF'
+#!/bin/bash
+set -e
+export DEBIAN_FRONTEND=noninteractive
+export LC_ALL=C
+. /tmp/setup.env
+
+echo "[rootfs] configuring hostname and hosts"
+echo "$TARGET_HOSTNAME" > /etc/hostname
+cat > /etc/hosts <<EOF
+127.0.0.1   localhost
+127.0.1.1   $TARGET_HOSTNAME
+EOF
+
+echo "[rootfs] configuring APT mirror: $MIRROR"
+cat > /etc/apt/sources.list <<EOF
+deb http://$MIRROR/ubuntu-ports $RELEASE main restricted universe multiverse
+deb http://$MIRROR/ubuntu-ports $RELEASE-updates main restricted universe multiverse
+deb http://$MIRROR/ubuntu-ports $RELEASE-backports main restricted universe multiverse
+deb http://$MIRROR/ubuntu-ports $RELEASE-security main restricted universe multiverse
+EOF
+rm -rf /etc/apt/sources.list.d/*
+
+apt-get update
+
+echo "[rootfs] installing base packages"
+apt-get install -y $PKGS
+if [ -n "$PKGS_EXTRA" ]; then
+    echo "[rootfs] installing desktop packages"
+    echo "lightdm shared/default-x-display-manager select lightdm" | debconf-set-selections
+    apt-get install -y $PKGS_EXTRA
+fi
+
+echo "[rootfs] configuring accounts"
+echo "root:$ROOT_PASSWORD" | chpasswd
+if ! id "$TARGET_USER" >/dev/null 2>&1; then
+    useradd -m -s /bin/bash "$TARGET_USER"
+    echo "[rootfs] user $TARGET_USER created"
+else
+    echo "[rootfs] user $TARGET_USER already exists"
+fi
+echo "$TARGET_USER:$USER_PASSWORD" | chpasswd
+if getent group sudo >/dev/null 2>&1; then
+    usermod -aG sudo "$TARGET_USER"
+    echo "[rootfs] $TARGET_USER added to the sudo group"
+else
+    echo "[rootfs] warning: group 'sudo' does not exist (package 'sudo' not installed), skipped"
+fi
+
+echo "[rootfs] cleaning up"
+apt-get clean
+rm -rf /var/lib/apt/lists/*
+rm -f /tmp/setup.env
+
+echo "[rootfs] done"
+SETUP_EOF
+
+run_root install -m 600 "$ENV_LOCAL"   "$DIR/tmp/setup.env"
+run_root install -m 700 "$SETUP_LOCAL" "$DIR/tmp/setup-rootfs.sh"
+rm -f "$ENV_LOCAL" "$SETUP_LOCAL"
+
+# ----------------------------------------------------------------- 5. 执行 chroot
+log_info "entering chroot to install packages (this takes a while)"
+run_root chroot "$DIR" /bin/bash /tmp/setup-rootfs.sh
+
+run_root rm -f "$DIR/usr/bin/qemu-arm-static" "$DIR/usr/bin/qemu-aarch64-static" || true
+
+# ----------------------------------------------------------------- 6. 卸载与打包
+unmount_chroot_env
+
+if [ "$MAKE_TAR" = 1 ]; then
+    TAR_FILE="$OUT_DIR/rootfs/ubuntu-${VERSION}-${TYPE}-${ARCH_OPT}.tar.gz"
+    log_info "packing $TAR_FILE"
+    run_root mkdir -p "$OUT_DIR/rootfs"
+    run_root tar --numeric-owner -C "$OUT_DIR/rootfs" -czf "$TAR_FILE" "$(basename "$DIR")"
+    log_success "rootfs archive: $TAR_FILE"
+fi
+
+log_success "rootfs build finished: $DIR"
