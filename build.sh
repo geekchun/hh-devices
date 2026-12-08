@@ -604,7 +604,7 @@ rootfs dir  : $ROOTFS_DIR_PATH
 arch        : $ARCH / $UBUNTU_ARCH ($CROSS_COMPILE)
 hostname    : $TARGET_HOSTNAME
 board conf  : ${BOARD_CONF:-<none>}
-image       : $OUT_DIR/$DEVICE/image/${DEVICE}-tfcard.img (size auto)
+image       : $(image_out_path "$DEVICE" "$ROOTFS_VERSION" "$ROOTFS_TYPE" "$KERNEL_VERSION") (size auto)
 accounts    : root + $TARGET_USER_NAME
 jobs        : $JOBS
 output      : $OUT_DIR/$DEVICE
@@ -733,6 +733,9 @@ if [ "$DO_IMAGE" = 1 ]; then
     next_stage "tf card image"
     IMAGE_ARGS=(--device "$DEVICE")
     if [ -n "$UBOOT_VERSION" ]; then IMAGE_ARGS+=(--version "$UBOOT_VERSION"); fi
+    if [ -n "$KERNEL_VERSION" ]; then IMAGE_ARGS+=(--kernel-version "$KERNEL_VERSION"); fi
+    if [ -n "$ROOTFS_VERSION" ]; then IMAGE_ARGS+=(--rootfs-version "$ROOTFS_VERSION"); fi
+    if [ -n "$ROOTFS_TYPE" ]; then IMAGE_ARGS+=(--rootfs-type "$ROOTFS_TYPE"); fi
     if [ -d "$ROOTFS_DIR_PATH" ]; then IMAGE_ARGS+=(--rootfs "$ROOTFS_DIR_PATH"); fi
     "$BUILD_SCRIPTS_DIR/image.sh" "${IMAGE_ARGS[@]}" \
         || build_fail "image"
@@ -765,9 +768,9 @@ fi
 
 printf '%s\n' "$RULE"
 if [ "$DO_IMAGE" = 1 ]; then
-    printf '  %simage%s   %s\n' "$C_DIM" "$C_NC" "$(_rel "$(image_out_path "$DEVICE")")"
+    printf '  %simage%s   %s\n' "$C_DIM" "$C_NC" "$(_rel "$(image_out_path "$DEVICE" "$ROOTFS_VERSION" "$ROOTFS_TYPE" "$KERNEL_VERSION")")"
     printf '  %swrite%s   dd if=%s of=/dev/sdX bs=4M status=progress conv=fsync\n' \
-        "$C_DIM" "$C_NC" "$(_rel "$(image_out_path "$DEVICE")")"
+        "$C_DIM" "$C_NC" "$(_rel "$(image_out_path "$DEVICE" "$ROOTFS_VERSION" "$ROOTFS_TYPE" "$KERNEL_VERSION")")"
 fi
 printf '  %slog%s     %s\n' "$C_DIM" "$C_NC" "$(_rel "$LOG_FILE")"
 printf '%s\n\n' "$RULE"

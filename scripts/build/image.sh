@@ -2,7 +2,7 @@
 # ============================================================================
 # scripts/build/image.sh —— 打包 TF/SD 卡启动镜像
 #
-# 产物: out/<device>/image/<device>-tfcard.img（可直接 dd 到卡）
+# 产物: out/<device>/image/<device>-linux<内核>-ubuntu<版本>-<server|desktop>-tfcard.img
 #
 # 布局（与 whycan t_4008 的做法一致）:
 #   偏移 0            MBR
@@ -28,6 +28,9 @@ ROOTFS_OPT=""
 UBOOT_OPT=""
 KERNEL_OPT=""
 DTB_OPT=""
+KERNEL_VER=""
+ROOTFS_VER=""
+ROOTFS_KIND=""      # server | desktop
 # 板级 board.conf 的默认值（命令行 --dtb / --size 仍然优先）
 BOARD_DTB_NAME="${DTB_NAME:-}"
 SIZE_MIB="${IMAGE_SIZE_MIB:-0}"
@@ -46,6 +49,9 @@ Usage: image.sh --device NAME [options]
   --uboot DIR        u-boot artifact dir (default: out/<device>/uboot)
   --kernel DIR       kernel artifact dir (default: out/<device>/kernel)
   --dtb FILE         device tree to put in the boot partition
+  --kernel-version V linux version tag in the file name (default: kernel stage stamp)
+  --rootfs-version V ubuntu version tag in the file name (default: auto-detected)
+  --rootfs-type T    server | desktop, used in the file name (default: auto-detected)
   --size MiB         total image size (default: computed from the rootfs size)
   --boot-size MiB    FAT boot partition size (default: 16)
   --root-dev DEV     kernel root= argument (default: /dev/mmcblk0p2)
@@ -63,6 +69,9 @@ while [ $# -gt 0 ]; do
         --uboot)     UBOOT_OPT="${2:?}"; shift 2 ;;
         --kernel)    KERNEL_OPT="${2:?}"; shift 2 ;;
         --dtb)       DTB_OPT="${2:?}"; shift 2 ;;
+        --kernel-version) KERNEL_VER="${2:?}"; shift 2 ;;
+        --rootfs-version) ROOTFS_VER="${2:?}"; shift 2 ;;
+        --rootfs-type)    ROOTFS_KIND="${2:?}"; shift 2 ;;
         --size)      SIZE_MIB="${2:?}"; shift 2 ;;
         --boot-size) BOOT_MIB="${2:?}"; shift 2 ;;
         --root-dev)  ROOT_DEV="${2:?}"; shift 2 ;;
@@ -79,7 +88,6 @@ load_board_conf "$DEVICE"
 UBOOT_DIR="${UBOOT_OPT:-$(uboot_out_dir "$DEVICE")}"
 KERNEL_DIR="${KERNEL_OPT:-$(kernel_out_dir "$DEVICE")}"
 OUT="${OUT_OPT:-$OUT_DIR/$DEVICE/image}"
-IMG="$OUT/${DEVICE}-tfcard.img"
 
 # ----------------------------------------------------------------- 输入检查
 # u-boot 带 SPL 的镜像名字随平台变化（sunxi 是 u-boot-sunxi-with-spl.bin），按模式找
@@ -126,6 +134,27 @@ fi
 SRC_ROOTFS="$ROOTFS_OPT"
 [ -d "$SRC_ROOTFS" ] || die "rootfs directory not found: $SRC_ROOTFS"
 [ -d "$SRC_ROOTFS/etc" ] || die "not a root filesystem (no /etc): $SRC_ROOTFS"
+
+# ----------------------------------------------------------------- 版本与文件名
+# 内核版本：命令行 > kernel 产物里的版本戳
+if [ -z "$KERNEL_VER" ] && [ -s "$KERNEL_DIR/.version" ]; then
+    KERNEL_VER="$(sed -n '1p' "$KERNEL_DIR/.version")"
+fi
+# 系统版本与类型：命令行 > 目录名 ubuntu-<ver>-<type>-<arch> > 板级 rootfs 的配方单
+if [ -z "$ROOTFS_VER" ]; then
+    ROOTFS_VER="$(basename "$SRC_ROOTFS" | sed -n 's/^ubuntu-\([^-]*\)-.*/\1/p')"
+fi
+if [ -z "$ROOTFS_KIND" ]; then
+    ROOTFS_KIND="$(basename "$SRC_ROOTFS" | sed -n 's/^ubuntu-[^-]*-\([^-]*\)-.*/\1/p')"
+fi
+if [ -s "$(device_rootfs_dir "$DEVICE").stamp" ]; then
+    _stamp="$(device_rootfs_dir "$DEVICE").stamp"
+    [ -n "$ROOTFS_VER" ]  || ROOTFS_VER="$(sed -n 's/^ubuntu=//p' "$_stamp" | head -n1)"
+    [ -n "$ROOTFS_KIND" ] || ROOTFS_KIND="$(sed -n 's/^type=//p' "$_stamp" | head -n1)"
+    unset _stamp
+fi
+
+IMG="$OUT/$(image_file_name "$DEVICE" "$ROOTFS_VER" "$ROOTFS_KIND" "$KERNEL_VER")"
 
 # dtb: 优先文件名含设备名，其次整个 dtbs/ 只有一棵树时直接用它
 # board.conf 的 DTB_NAME 可能只是文件名，补成 kernel 产物里的完整路径
@@ -190,6 +219,7 @@ UBOOT_SIZE_KIB="$(($(stat -c %s "$UBOOT_BIN") / 1024 + 1))"
     || die "$(basename "$UBOOT_BIN") is ${UBOOT_SIZE_KIB}KiB, it would overwrite partition 1 (limit 1016KiB)"
 
 log_info "image            : $IMG"
+log_info "versions         : ubuntu ${ROOTFS_VER:-?} ${ROOTFS_KIND:-?} / linux ${KERNEL_VER:-?}"
 log_info "u-boot           : $UBOOT_BIN (${UBOOT_SIZE_KIB}KiB)"
 log_info "kernel           : $KERNEL_DIR/$KERNEL_IMAGE"
 log_info "dtb              : $DTB_NAME"

@@ -249,6 +249,29 @@ device_rootfs_dir() { printf '%s/%s/rootfs\n' "$OUT_DIR" "$1"; }
 rootfs_tar_path()   { printf '%s/rootfs/ubuntu-%s-%s-%s.tar.gz' "$OUT_DIR" "$2" "$1" "$3"; }
 rootfs_stamp_path() { printf '%s.stamp' "$(rootfs_tar_path "$@")"; }
 
+# TF 卡镜像文件名：<board>-linux<内核>-ubuntu<系统>-<server|desktop>-tfcard.img
+# 例如 fspad-733-linux6.18-ubuntu22.04.5-server-tfcard.img
+# 顺序固定 linux → ubuntu → tfcard；缺哪段就少哪段，全缺退回 <board>-tfcard.img
+image_file_name() {
+    local dev="$1" rv="${2:-}" rt="${3:-}" kv="${4:-}"
+    local u="" l="" name
+    rv="${rv//[^A-Za-z0-9._-]/}"
+    rt="${rt//[^A-Za-z0-9._-]/}"
+    kv="${kv//[^A-Za-z0-9._-]/}"
+    kv="${kv#v}"                      # linux6.18 比 linuxv6.18 顺眼
+
+    [ -n "$kv" ] && l="linux$kv"
+    if [ -n "$rv" ]; then
+        u="ubuntu$rv"
+        [ -n "$rt" ] && u="$u-$rt"
+    fi
+
+    name="$dev"
+    [ -n "$l" ] && name="$name-$l"
+    [ -n "$u" ] && name="$name-$u"
+    printf '%s-tfcard.img\n' "$name"
+}
+
 # 板级硬件/逆向资料目录：devices/<board>/hardware（脚本只读，不写入）
 board_hw_dir() { printf '%s/%s/hardware\n' "$DEVICES_DIR" "$1"; }
 
@@ -261,7 +284,7 @@ kernel_obj_dir() { printf '%s/%s/obj/kernel\n' "$OUT_DIR" "$1"; }
 
 # TF 卡整盘镜像（MBR + U-Boot@8KiB + FAT boot + ext4 rootfs）
 image_out_dir()  { printf '%s/%s/image\n'  "$OUT_DIR" "$1"; }
-image_out_path() { printf '%s/%s-tfcard.img\n' "$(image_out_dir "$1")" "$1"; }
+image_out_path() { printf '%s/%s\n' "$(image_out_dir "$1")" "$(image_file_name "$1" "${2:-}" "${3:-}" "${4:-}")"; }
 
 # ----------------------------------------------------------------- 挂载安全
 CHROOT_ROOTFS=""
