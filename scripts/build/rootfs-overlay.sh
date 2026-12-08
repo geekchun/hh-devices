@@ -86,9 +86,20 @@ _board_recipe() {
             && printf '%s_sha=%s\n' "$f" "$(sha256sum "$CONF_DIR/$f" | awk '{print $1}')"
     done
     if [ -d "$CONF_DIR/overlay" ]; then
+        # 符号链接按 "路径 -> 目标" 入账：overlay 里常见指向目标系统绝对路径的
+        # 链接，在仓库里是断链，sha256sum 读不到内容（既报错又漏算指纹）
         printf 'overlay_sha=%s\n' "$(
             cd "$CONF_DIR/overlay" &&
-            find . \( -type f -o -type l \) -print0 | sort -z | xargs -0 -r sha256sum | sha256sum | awk '{print $1}'
+            find . \( -type f -o -type l \) -print0 | sort -z \
+                | xargs -0 -r sh -c '
+                    for p in "$@"; do
+                        if [ -L "$p" ]; then
+                            printf "%s -> %s\n" "$p" "$(readlink "$p")"
+                        else
+                            sha256sum "$p"
+                        fi
+                    done
+                  ' sh | sha256sum | awk '{print $1}'
         )"
     fi
 }

@@ -28,6 +28,9 @@ Usage: rootfs.sh --type server|desktop [options]
   --force            rebuild even if the directory already exists
   --tar / --no-tar   create / skip the tar.gz archive (default: create)
 
+A desktop archive is derived from the server base: if the server archive is
+missing it is built first, then the desktop package set is installed on top.
+
 Account settings are read from the environment:
   TARGET_HOSTNAME, TARGET_USER, TARGET_ROOT_PASSWORD, TARGET_USER_PASSWORD
 EOF
@@ -86,6 +89,14 @@ ROOTFS_RECIPE_VER=1     # 改动下面 setup 脚本的逻辑时手动 +1
 TAR_FILE="$OUT_DIR/rootfs/ubuntu-${VERSION}-${TYPE}-${ARCH_OPT}.tar.gz"
 STAMP_FILE="$TAR_FILE.stamp"
 
+# desktop 从 server 派生：server 基础包是它的前置层
+SERVER_TAR="$(rootfs_tar_path server "$VERSION" "$ARCH_OPT")"
+SERVER_STAMP="$SERVER_TAR.stamp"
+DERIVE_FROM_SERVER=0
+if [ "$TYPE" = desktop ] && [ "$MAKE_TAR" = 1 ]; then
+    DERIVE_FROM_SERVER=1
+fi
+
 _rootfs_recipe() {
     printf 'recipe_ver=%s\n'   "$ROOTFS_RECIPE_VER"
     printf 'ubuntu=%s\n'       "$VERSION"
@@ -96,6 +107,16 @@ _rootfs_recipe() {
     printf 'base_url=%s\n'     "$BASE_URL"
     printf 'pkgs=%s\n'         "$PKGS"
     printf 'pkgs_extra=%s\n'   "$PKGS_EXTRA"
+    # desktop = server + 桌面包：把 server 的配方一起算进来，
+    # server 一变 desktop 的配方就跟着变，不会被静默复用旧底座
+    if [ "$DERIVE_FROM_SERVER" = 1 ]; then
+        printf 'derived_from=server\n'
+        if [ -f "$SERVER_STAMP" ]; then
+            sed 's/^/  server_/' "$SERVER_STAMP"
+        else
+            printf '  server_<missing>\n'
+        fi
+    fi
 }
 RECIPE="$(_rootfs_recipe)"
 
@@ -110,8 +131,17 @@ if [ "$DRY_RUN" = 1 ]; then
         log_info "[dry-run] base rootfs is up to date, nothing to do: $TAR_FILE"
     else
         log_info "[dry-run] recipe changed or archive missing, would rebuild $TAR_FILE"
-        log_info "[dry-run] download $URL"
-        log_info "[dry-run] extract into $DIR and install the package set above inside chroot"
+        if [ "$DERIVE_FROM_SERVER" = 1 ]; then
+            if [ -s "$SERVER_TAR" ]; then
+                log_info "[dry-run] would derive from server base: $SERVER_TAR"
+            else
+                log_info "[dry-run] server base missing, would build it first: $SERVER_TAR"
+            fi
+            log_info "[dry-run] then install desktop packages on top"
+        else
+            log_info "[dry-run] download $URL"
+            log_info "[dry-run] extract into $DIR and install the package set above inside chroot"
+        fi
     fi
     exit 0
 fi
@@ -125,18 +155,42 @@ fi
 [ -n "$TARGET_ROOT_PASSWORD" ] || die "TARGET_ROOT_PASSWORD is not set"
 [ -n "$TARGET_USER_PASSWORD" ] || die "TARGET_USER_PASSWORD is not set"
 
-require_cmds wget tar sha256sum cpio
+require_cmds tar cpio
+if [ "$DERIVE_FROM_SERVER" != 1 ]; then
+    require_cmds wget sha256sum
+fi
+
+# ----------------------------------------------------------------- 0. 派生底座
+# desktop 不在源头重复下载解压：server 基础包就是它的前置层。
+# server 包不在就先按 server 配方做一份（同一脚本递归一次），再在其上装桌面。
+if [ "$DERIVE_FROM_SERVER" = 1 ]; then
+    log_info "desktop is derived from the server base: $SERVER_TAR"
+    TARGET_HOSTNAME="$TARGET_HOSTNAME" \
+    TARGET_USER="$TARGET_USER" \
+    TARGET_ROOT_PASSWORD="$TARGET_ROOT_PASSWORD" \
+    TARGET_USER_PASSWORD="$TARGET_USER_PASSWORD" \
+    "$0" --type server --version "$VERSION" --arch "$ARCH_OPT" --tar \
+        || die "failed to prepare the server base: $SERVER_TAR"
+    [ -s "$SERVER_TAR" ] || die "server base still missing after build: $SERVER_TAR"
+    # server 包可能刚被重建，配方单里的 server_* 要以最新的为准
+    RECIPE="$(_rootfs_recipe)"
+    log_success "server base ready: $SERVER_TAR"
+fi
 
 # ----------------------------------------------------------------- 1. 下载
-download "$URL" "$DL_DIR/$ARCHIVE"
-mkdir -p "$DL_DIR"
-if [ ! -s "$DL_DIR/SHA256SUMS-$VERSION" ]; then
-    wget -q -T 30 -O "$DL_DIR/SHA256SUMS-$VERSION" "$SUMS_URL" 2>/dev/null || true
-fi
-if verify_sha256 "$DL_DIR/SHA256SUMS-$VERSION" "$DL_DIR/$ARCHIVE"; then
-    log_success "SHA256 verified"
+if [ "$DERIVE_FROM_SERVER" = 1 ]; then
+    log_info "skipping the upstream download (server base is reused)"
 else
-    log_warn "cannot verify SHA256 (no SHA256SUMS entry), continuing"
+    download "$URL" "$DL_DIR/$ARCHIVE"
+    mkdir -p "$DL_DIR"
+    if [ ! -s "$DL_DIR/SHA256SUMS-$VERSION" ]; then
+        wget -q -T 30 -O "$DL_DIR/SHA256SUMS-$VERSION" "$SUMS_URL" 2>/dev/null || true
+    fi
+    if verify_sha256 "$DL_DIR/SHA256SUMS-$VERSION" "$DL_DIR/$ARCHIVE"; then
+        log_success "SHA256 verified"
+    else
+        log_warn "cannot verify SHA256 (no SHA256SUMS entry), continuing"
+    fi
 fi
 
 # ----------------------------------------------------------------- 2. 解压
@@ -152,8 +206,14 @@ if [ -d "$DIR" ] && [ -n "$(ls -A "$DIR" 2>/dev/null)" ]; then
     fi
 fi
 run_root mkdir -p "$DIR"
-log_info "extracting base rootfs"
-run_root tar -xzf "$DL_DIR/$ARCHIVE" -C "$DIR" --numeric-owner
+if [ "$DERIVE_FROM_SERVER" = 1 ]; then
+    # server 包里是 ubuntu-<ver>-server-<arch>/ 这一层，剥掉再铺到 desktop 目录
+    log_info "extracting the server base rootfs"
+    run_root tar -xzf "$SERVER_TAR" -C "$DIR" --numeric-owner --strip-components=1
+else
+    log_info "extracting base rootfs"
+    run_root tar -xzf "$DL_DIR/$ARCHIVE" -C "$DIR" --numeric-owner
+fi
 
 # ----------------------------------------------------------------- 3. 准备 chroot
 if [ -s /etc/resolv.conf ]; then
@@ -175,6 +235,7 @@ ENV_LOCAL="$(mktemp)"
     printf 'ROOTFS_TYPE=%q\n'     "$TYPE"
     printf 'PKGS=%q\n'            "$PKGS"
     printf 'PKGS_EXTRA=%q\n'      "$PKGS_EXTRA"
+    printf 'DERIVED=%q\n'         "$DERIVE_FROM_SERVER"
 } >"$ENV_LOCAL"
 
 SETUP_LOCAL="$(mktemp)"
@@ -203,8 +264,12 @@ rm -rf /etc/apt/sources.list.d/*
 
 apt-get update
 
-echo "[rootfs] installing base packages"
-apt-get install -y $PKGS
+if [ "$DERIVED" = 1 ]; then
+    echo "[rootfs] base packages already installed in the server base"
+else
+    echo "[rootfs] installing base packages"
+    apt-get install -y $PKGS
+fi
 if [ -n "$PKGS_EXTRA" ]; then
     echo "[rootfs] installing desktop packages"
     echo "lightdm shared/default-x-display-manager select lightdm" | debconf-set-selections

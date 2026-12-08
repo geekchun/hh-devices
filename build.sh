@@ -50,6 +50,7 @@ NO_MENU=0
 LIST_MODE=""
 CONFIG_IN=""
 CLEAN_MODE=0
+CLEAN_ALL=0
 REUSE_LAST=0
 
 # 阶段开关（由 BUILD_TARGET 推导，--skip-* 可再关闭）
@@ -68,7 +69,7 @@ Run without options to use the interactive menu.
 
 Options:
   --device NAME            board name (a directory under devices/)
-  --target ITEM            full | uboot | kernel | rootfs | modules | image
+  --target ITEM            full | uboot | kernel | rootfs | modules
   --uboot-version V        u-boot version, e.g. v2020.10
   --kernel-version V       kernel version, e.g. v6.0
   --rootfs-version V       Ubuntu base version (default 22.04.5)
@@ -93,8 +94,11 @@ Options:
   -h, --help               show this help
 
 Subcommands:
-  clean                    remove the whole out/ tree without asking
-                           (artifacts, logs, configs, download cache, src/ source trees)
+  clean                    remove build artifacts only: out/<board>/*, out/logs/*,
+                           extracted base rootfs. Keeps out/src (source trees),
+                           out/dl (download cache), out/configs, out/rootfs/*.tar.gz
+  clean all                remove the whole out/ tree (artifacts, logs, configs,
+                           download cache, src/ source trees)
                            add --dry-run to only print what would be removed
 
 Examples:
@@ -146,7 +150,8 @@ while [ $# -gt 0 ]; do
         --dry-run)         export DRY_RUN=1; shift ;;
         --list-devices)    LIST_MODE="devices"; shift ;;
         --list-versions)   LIST_MODE="versions"; shift ;;
-        clean)             CLEAN_MODE=1; shift ;;
+        clean)             CLEAN_MODE=1; shift
+                           if [ "${1:-}" = "all" ]; then CLEAN_ALL=1; shift; fi ;;
         --yes|-y)          shift ;;   # 兼容旧命令：clean 不再需要确认
         -h|--help)         usage ;;
         *) die "unknown option: $1 (see --help)" ;;
@@ -154,9 +159,29 @@ while [ $# -gt 0 ]; do
 done
 
 # ----------------------------------------------------------------- clean 子命令
-# 删除整个 out/（产物、日志、配置、下载缓存）；src/ 源码树不动
-do_clean() {
-    log_info "clean target: $OUT_DIR"
+# 公共：chroot 异常退出会留下 proc/sys/dev 挂载点，不先卸掉就删不掉
+_clean_unmount_leftovers() {
+    local mounts=() m
+    mapfile -t mounts < <(findmnt -rn -o TARGET 2>/dev/null \
+        | awk -v p="$OUT_DIR" 'index($0, p"/")==1' | sort -r || true)
+    if [ "${#mounts[@]}" -gt 0 ]; then
+        log_warn "leftover mountpoints under $OUT_DIR:"
+        printf '  - %s\n' "${mounts[@]}" >&2
+    fi
+    if [ "$DRY_RUN" = 1 ]; then
+        [ "${#mounts[@]}" -eq 0 ] || log_info "[dry-run] would unmount the leftovers above"
+        return 0
+    fi
+    for m in "${mounts[@]:-}"; do
+        [ -n "$m" ] || continue
+        log_info "unmounting $m"
+        umount -R "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+    done
+}
+
+# clean all：删掉整个 out/（产物、日志、配置、下载缓存、源码树）
+do_clean_all() {
+    log_info "clean target: $OUT_DIR (everything)"
     if [ ! -d "$OUT_DIR" ]; then
         log_success "nothing to clean: $OUT_DIR does not exist"
         return 0
@@ -165,25 +190,11 @@ do_clean() {
     du -sh "$OUT_DIR" 2>/dev/null | sed 's/^/  size: /' >&2 || true
     ls -1 "$OUT_DIR" 2>/dev/null | sed 's/^/  - /' >&2 || true
 
-    # chroot 环境（proc/sys/dev）异常退出后会留下挂载点，先卸掉否则删不掉
-    local mounts=() m
-    mapfile -t mounts < <(findmnt -rn -o TARGET 2>/dev/null \
-        | awk -v p="$OUT_DIR" 'index($0, p"/")==1' | sort -r || true)
-    if [ "${#mounts[@]}" -gt 0 ]; then
-        log_warn "leftover mountpoints under $OUT_DIR:"
-        printf '  - %s\n' "${mounts[@]}" >&2
-    fi
-
+    _clean_unmount_leftovers
     if [ "$DRY_RUN" = 1 ]; then
-        log_info "[dry-run] would unmount the leftovers above, then remove every entry under $OUT_DIR"
+        log_info "[dry-run] would remove every entry under $OUT_DIR"
         return 0
     fi
-
-    for m in "${mounts[@]:-}"; do
-        [ -n "$m" ] || continue
-        log_info "unmounting $m"
-        umount -R "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
-    done
 
     local entries=() p
     shopt -s nullglob dotglob
@@ -197,11 +208,67 @@ do_clean() {
     log_success "removed: $OUT_DIR (empty directory kept)"
 }
 
+# clean：只删编译产物
+#   删除: out/<板>/*（uboot/kernel/obj/image/rootfs）、out/logs/*、解压出来的基础 rootfs
+#   保留: out/src 源码树、out/dl 下载缓存、out/configs 构建配置、out/rootfs/*.tar.gz
+do_clean_artifacts() {
+    log_info "clean target: $OUT_DIR (artifacts only)"
+    if [ ! -d "$OUT_DIR" ]; then
+        log_success "nothing to clean: $OUT_DIR does not exist"
+        return 0
+    fi
+
+    _clean_unmount_leftovers
+    if [ "$DRY_RUN" = 1 ]; then
+        log_info "[dry-run] would remove: out/<board>/*, out/logs/*, extracted base rootfs"
+        log_info "[dry-run] would keep  : out/src, out/dl, out/configs, out/rootfs/*.tar.gz"
+        return 0
+    fi
+
+    local p name
+    shopt -s nullglob dotglob
+
+    # 1. 每块板的产物
+    for p in "$OUT_DIR"/*/; do
+        p="${p%/}"
+        name="$(basename "$p")"
+        case "$name" in
+            src|dl|configs|rootfs|logs) continue ;;
+        esac
+        log_info "removing board output: $p"
+        safe_rmrf "$p"
+    done
+
+    # 2. 日志
+    for p in "$OUT_DIR"/logs/*; do
+        [ -e "$p" ] || continue
+        safe_rmrf "$p"
+    done
+
+    # 3. 解压出来的基础 rootfs 目录（tar.gz 和 .stamp 留着）
+    for p in "$OUT_DIR"/rootfs/*; do
+        case "$p" in
+            *.tar.gz|*.stamp) continue ;;
+        esac
+        [ -e "$p" ] || continue
+        log_info "removing extracted rootfs: $p"
+        safe_rmrf "$p"
+    done
+
+    shopt -u nullglob dotglob
+
+    log_success "artifacts removed; kept src/, dl/, configs/ and rootfs archives"
+}
+
 if [ "$CLEAN_MODE" = 1 ]; then
     if [ "$(id -u)" -ne 0 ] && [ "$DRY_RUN" != 1 ]; then
         sudo_prime
     fi
-    do_clean
+    if [ "$CLEAN_ALL" = 1 ]; then
+        do_clean_all
+    else
+        do_clean_artifacts
+    fi
     exit 0
 fi
 
@@ -260,6 +327,10 @@ if [ -n "$CONFIG_IN" ]; then
     # shellcheck disable=SC1090
     . "$CONFIG_IN"
     log_info "loaded build config: $CONFIG_IN"
+    # 配置里带 DEVICE 时立刻读板级配置，命令行 --device 已在预扫阶段读过
+    if [ -n "$DEVICE" ]; then
+        load_board_conf "$DEVICE"
+    fi
 fi
 
 # ----------------------------------------------------------------- 编译类目 -> 阶段
@@ -272,9 +343,8 @@ resolve_stages() {
         kernel)  DO_KERNEL=1 ;;
         rootfs)  DO_ROOTFS=1 ;;
         modules) DO_MODULES=1 ;;
-        image)   DO_IMAGE=1 ;;
         "")      DO_UBOOT=1; DO_KERNEL=1; DO_ROOTFS=1; DO_MODULES=1; DO_IMAGE=1; BUILD_TARGET="full" ;;
-        *) die "--target must be full|uboot|kernel|rootfs|modules|image, got: $target" ;;
+        *) die "--target must be full|uboot|kernel|rootfs|modules, got: $target" ;;
     esac
     if [ "$SKIP_UBOOT" = 1 ]; then DO_UBOOT=0; fi
     if [ "$SKIP_KERNEL" = 1 ]; then DO_KERNEL=0; fi
@@ -290,14 +360,13 @@ resolve_stages() {
 }
 
 # ----------------------------------------------------------------- 交互选择
-TARGET_KEYS=(full uboot kernel rootfs modules image)
+TARGET_KEYS=(full uboot kernel rootfs modules)
 TARGET_DESCS=(
     "Build full image(uboot+kernel+rootfs+tfcard.img)"
     "Build uboot only"
     "Build kernel only"
     "Build rootfs only"
     "Install kernel modules into rootfs"
-    "Pack TF card image(.img) from existing artifacts"
 )
 
 # 说明: pick_* 直接设置全局变量、在父 shell 中运行，取消(Finish/ESC)时调用
@@ -332,6 +401,8 @@ pick_device() {
             "${#devices[@]}" "${args[@]}")" || menu_abort
     MENU_DEFAULT=""
     DEVICE="${devices[$(_menu_index "$idx" "${#devices[@]}")]}"
+    # 菜单选完板子必须立刻读 board.conf：后面的 hostname / ARCH / DTB 都靠它
+    load_board_conf "$DEVICE"
 }
 
 pick_target() {
@@ -435,6 +506,10 @@ Build with this config now, or choose again?
         for _v in "${!_CLI_SAVED[@]}"; do printf -v "$_v" '%s' "${_CLI_SAVED[$_v]}"; done
         unset _v _CLI_SAVED _user_from_cli
         REUSE_LAST=1
+        # 复用上次配置时 DEVICE 来自文件，同样要读一次 board.conf
+        if [ -n "$DEVICE" ]; then
+            load_board_conf "$DEVICE"
+        fi
         log_info "reusing previous build config: $LAST_CONF"
     else
         log_info "starting from scratch (previous config ignored)"
@@ -442,13 +517,9 @@ Build with this config now, or choose again?
     unset _last_summary
 fi
 
-# 1) root 权限 + 依赖（在菜单之前完成）
+# 1) root 权限（菜单之前拿到，安装依赖时不再打断交互）
+# 依赖本身要等 board.conf 读完再装：BOARD_ARCH 决定装哪套交叉工具链
 sudo_prime
-if [ "$DO_DEPS" = 1 ]; then
-    install_deps
-else
-    log_warn "dependency installation skipped (--skip-deps)"
-fi
 
 # 2) 菜单: 设备 -> 编译类目 -> 逐项版本
 if [ "$REUSE_LAST" = 1 ]; then
@@ -511,6 +582,15 @@ fi
 
 # ----------------------------------------------------------------- 校验选择
 device_exists "$DEVICE" || die "board not found: $DEVICES_DIR/$DEVICE"
+# 兜底：不管 DEVICE 来自命令行、菜单还是配置文件，走到这里板级配置必须是已加载状态
+load_board_conf "$DEVICE"
+
+# 依赖在 board.conf 之后安装：BOARD_ARCH 决定用哪套交叉工具链
+if [ "$DO_DEPS" = 1 ]; then
+    install_deps
+else
+    log_warn "dependency installation skipped (--skip-deps)"
+fi
 
 if [ "$DO_UBOOT" = 1 ]; then
     require_branch "$UBOOT_REPO" "$DEVICE" "$UBOOT_VERSION" "u-boot"
@@ -524,7 +604,8 @@ ROOTFS_DIR_PATH="${ROOTFS_DIR_OPT:-$(device_rootfs_dir "$DEVICE")}"
 # 公共基础包：out/rootfs/ubuntu-<ver>-<type>-<arch>.tar.gz
 ROOTFS_BASE_TAR="${ROOTFS_BASE_TAR:-$(rootfs_tar_path "$ROOTFS_TYPE" "$ROOTFS_VERSION" "$UBUNTU_ARCH")}"
 
-if [ "$DO_MODULES" = 1 ] && [ "$DO_OVERLAY" = 0 ]; then
+# modules / image 都吃板级成品目录，跳过 overlay 就必须自己先准备好它
+if { [ "$DO_MODULES" = 1 ] || [ "$DO_IMAGE" = 1 ]; } && [ "$DO_OVERLAY" = 0 ]; then
     [ -d "$ROOTFS_DIR_PATH" ] \
         || die "board rootfs not found: $ROOTFS_DIR_PATH (run the overlay stage first, or drop --skip-overlay)"
 fi
@@ -634,7 +715,7 @@ export ARCH CROSS_COMPILE UBUNTU_ARCH
 
 TOTAL_STAGES=0
 STAGE_IDX=0
-for flag in "$DO_UBOOT" "$DO_KERNEL" "$DO_ROOTFS" "$DO_MODULES" "$DO_IMAGE"; do
+for flag in "$DO_UBOOT" "$DO_KERNEL" "$DO_ROOTFS" "$DO_OVERLAY" "$DO_MODULES" "$DO_IMAGE"; do
     if [ "$flag" = 1 ]; then TOTAL_STAGES=$((TOTAL_STAGES + 1)); fi
 done
 [ "$TOTAL_STAGES" -gt 0 ] || die "nothing to build (all stages disabled)"

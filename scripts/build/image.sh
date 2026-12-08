@@ -45,7 +45,7 @@ Usage: image.sh --device NAME [options]
   --device NAME      board name (a directory under devices/)
   --version V        version tag (only used for logging)
   --out DIR          output directory (default: out/<device>/image)
-  --rootfs DIR       rootfs directory (default: the only out/rootfs/ubuntu-* found)
+  --rootfs DIR       rootfs directory (default: out/<device>/rootfs, the board rootfs)
   --uboot DIR        u-boot artifact dir (default: out/<device>/uboot)
   --kernel DIR       kernel artifact dir (default: out/<device>/kernel)
   --dtb FILE         device tree to put in the boot partition
@@ -113,22 +113,13 @@ unset _n
 [ -n "$KERNEL_IMAGE" ] \
     || die "no kernel image (zImage/Image) in $KERNEL_DIR (build the kernel stage first)"
 
-# rootfs: 优先用板级目录 out/<board>/rootfs（基础包 + overlay 的成品），
-# 没指定且板级目录不存在时，退回 out/rootfs/ 下唯一的 ubuntu-* 目录
+# rootfs: 必须用板级成品 out/<board>/rootfs（基础包 + overlay + 内核模块）。
+# 公共基础包目录只是半成品，拿来打包会产出起不来的镜像，所以这里不做兜底。
 if [ -z "$ROOTFS_OPT" ]; then
     BOARD_ROOTFS="$(device_rootfs_dir "$DEVICE")"
-    if [ -d "$BOARD_ROOTFS/etc" ]; then
-        ROOTFS_OPT="$BOARD_ROOTFS"
-    else
-        shopt -s nullglob
-        CANDIDATES=("$OUT_DIR"/rootfs/ubuntu-*)
-        shopt -u nullglob
-        [ "${#CANDIDATES[@]}" -gt 0 ] \
-            || die "no board rootfs at $BOARD_ROOTFS and no base rootfs under $OUT_DIR/rootfs"
-        [ "${#CANDIDATES[@]}" -eq 1 ] \
-            || die "more than one rootfs found, pick one with --rootfs: ${CANDIDATES[*]}"
-        ROOTFS_OPT="${CANDIDATES[0]}"
-    fi
+    [ -d "$BOARD_ROOTFS/etc" ] \
+        || die "board rootfs not found: $BOARD_ROOTFS (run the overlay stage first, or drop --skip-overlay)"
+    ROOTFS_OPT="$BOARD_ROOTFS"
 fi
 
 SRC_ROOTFS="$ROOTFS_OPT"
