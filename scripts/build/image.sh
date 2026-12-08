@@ -325,7 +325,7 @@ if [ -f "$BOOT_CMD_SRC" ]; then
         "$BOOT_CMD_SRC" >"$WORK/boot.cmd"
 else
     cat >"$WORK/boot.cmd" <<EOF
-setenv bootargs 'console=$CONSOLE root=$ROOT_DEV rootwait rootfstype=ext4 loglevel=7'
+setenv bootargs 'console=tty0 root=$ROOT_DEV rootwait rootfstype=ext4 rw'
 load mmc 0:1 $KERNEL_LOAD_ADDR $KERNEL_IMAGE
 load mmc 0:1 $FDT_LOAD_ADDR $DTB_NAME
 $BOOT_CMD $KERNEL_LOAD_ADDR - $FDT_LOAD_ADDR
