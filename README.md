@@ -27,7 +27,7 @@ sudo apt install -y build-essential bc bison flex libssl-dev libncurses-dev \
   libgnutls28-dev uuid-dev swig python3-dev python3-setuptools python3-pyelftools \
   device-tree-compiler u-boot-tools sunxi-tools \
   gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
-  wget curl rsync xz-utils cpio kmod qemu-user-static whiptail
+  wget curl rsync xz-utils cpio kmod qemu-user-static binfmt-support whiptail
 ```
 
 `arm64` 板子把 `gcc-arm-linux-gnueabihf` 换成 `gcc-aarch64-linux-gnu`。
