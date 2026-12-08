@@ -305,16 +305,30 @@ case "$KERNEL_IMAGE" in
 esac
 if [ "$ARCH" = "arm" ]; then MKIMAGE_ARCH="arm"; fi
 
+# 加载地址直接写进 boot.scr，不再引用 ${kernel_addr_r}/${fdt_addr_r}。
+# 这两个变量的默认值来自 sunxi-common.h，按 SUNXI_MINIMUM_DRAM_MB 档位选：
+# A10/A13/A33 都是 256MB 档，SDRAM_OFFSET(2000000)/(3000000)，
+# 即 0x40000000+0x2000000 / +0x3000000 = 0x42000000 / 0x43000000。
+KERNEL_LOAD_ADDR="${KERNEL_LOAD_ADDR:-0x42000000}"
+FDT_LOAD_ADDR="${FDT_LOAD_ADDR:-0x43000000}"
+
 BOOT_CMD_SRC="$DEVICES_DIR/$DEVICE/boot.cmd"
 if [ -f "$BOOT_CMD_SRC" ]; then
     log_info "using device boot script: $BOOT_CMD_SRC"
-    cp -f "$BOOT_CMD_SRC" "$WORK/boot.cmd"
+    # 设备脚本里的 @XXX@ 是编译期文本替换，产物 boot.scr 中不会残留任何变量；
+    # 地址由设备脚本自己写死，这里只替换文件名/控制台这类编译期才知道的值。
+    sed -e "s|@KERNEL_IMAGE@|$KERNEL_IMAGE|g" \
+        -e "s|@DTB_NAME@|$DTB_NAME|g" \
+        -e "s|@CONSOLE@|$CONSOLE|g" \
+        -e "s|@ROOT_DEV@|$ROOT_DEV|g" \
+        -e "s|@BOOT_CMD@|$BOOT_CMD|g" \
+        "$BOOT_CMD_SRC" >"$WORK/boot.cmd"
 else
     cat >"$WORK/boot.cmd" <<EOF
 setenv bootargs 'console=$CONSOLE root=$ROOT_DEV rootwait rootfstype=ext4 loglevel=7'
-load mmc 0:1 \${kernel_addr_r} $KERNEL_IMAGE
-load mmc 0:1 \${fdt_addr_r} $DTB_NAME
-$BOOT_CMD \${kernel_addr_r} - \${fdt_addr_r}
+load mmc 0:1 $KERNEL_LOAD_ADDR $KERNEL_IMAGE
+load mmc 0:1 $FDT_LOAD_ADDR $DTB_NAME
+$BOOT_CMD $KERNEL_LOAD_ADDR - $FDT_LOAD_ADDR
 EOF
 fi
 
