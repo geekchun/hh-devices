@@ -24,7 +24,7 @@ usage() {
     cat <<'EOF'
 Usage: uboot.sh --device NAME --version VERSION [options]
 
-  --device NAME      device directory name under devices/
+  --device NAME      board name (a directory under devices/)
   --version V        u-boot version as in the branch name, e.g. v2020.10
   --repo URL         u-boot git repository (default: UBOOT_REPO from config)
   --defconfig NAME   override the defconfig name (default: <device>_defconfig)
@@ -55,7 +55,7 @@ done
 
 [ -n "$DEVICE" ]  || die "missing --device"
 [ -n "$VERSION" ] || die "missing --version"
-device_exists "$DEVICE" || die "device not found: $DEVICES_DIR/$DEVICE"
+device_exists "$DEVICE" || die "board not found: $DEVICES_DIR/$DEVICE"
 
 BRANCH="${DEVICE}-${VERSION}"
 SRC="${SRC_OPT:-$SRC_DIR/uboot-${DEVICE}-${VERSION}}"
@@ -142,9 +142,11 @@ unset ARTIFACTS
 [ "$COPIED" -gt 0 ] || die "no u-boot artifact found, the build probably failed"
 
 # 板级 fex -> script.bin（旧版 u-boot 需要；新版用 sys_config.fex）
+# fex 属于原厂硬件资料，从板级 hardware 目录取
+HW_DIR="$(board_hw_dir "$DEVICE")"
 FEX=""
 for cand in script.fex sys_config.fex; do
-    if [ -f "$DEVICES_DIR/$DEVICE/$cand" ]; then FEX="$DEVICES_DIR/$DEVICE/$cand"; break; fi
+    if [ -f "$HW_DIR/$cand" ]; then FEX="$HW_DIR/$cand"; break; fi
 done
 if [ -n "$FEX" ] && command -v fex2bin >/dev/null 2>&1; then
     log_info "converting $(basename "$FEX") -> script.bin"

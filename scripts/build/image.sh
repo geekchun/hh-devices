@@ -37,7 +37,7 @@ usage() {
     cat <<'EOF'
 Usage: image.sh --device NAME [options]
 
-  --device NAME      device directory name under devices/
+  --device NAME      board name (a directory under devices/)
   --version V        version tag (only used for logging)
   --out DIR          output directory (default: out/<device>/image)
   --rootfs DIR       rootfs directory (default: the only out/rootfs/ubuntu-* found)
@@ -71,7 +71,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$DEVICE" ] || die "missing --device"
-device_exists "$DEVICE" || die "device not found: $DEVICES_DIR/$DEVICE"
+device_exists "$DEVICE" || die "board not found: $DEVICES_DIR/$DEVICE"
 
 UBOOT_DIR="${UBOOT_OPT:-$(uboot_out_dir "$DEVICE")}"
 KERNEL_DIR="${KERNEL_OPT:-$(kernel_out_dir "$DEVICE")}"

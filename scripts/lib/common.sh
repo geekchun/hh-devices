@@ -20,6 +20,7 @@ OUT_DIR="$WORKSPACE/out"
 SRC_DIR="$OUT_DIR/src"
 DL_DIR="$OUT_DIR/dl"
 LOG_DIR="$OUT_DIR/logs"
+# devices/ 一板一目录：构建定义（board.conf / rootfs/）+ 硬件与逆向资料（hardware/）
 DEVICES_DIR="$WORKSPACE/devices"
 BUILD_SCRIPTS_DIR="$SCRIPTS_DIR/build"
 TOOLS_SCRIPTS_DIR="$SCRIPTS_DIR/tools"
@@ -204,6 +205,9 @@ rootfs_path() {
     local arch="${3:-$UBUNTU_ARCH}"
     printf '%s/rootfs/ubuntu-%s-%s-%s\n' "$OUT_DIR" "$ver" "$type" "$arch"
 }
+
+# 板级硬件/逆向资料目录：devices/<board>/hardware（脚本只读，不写入）
+board_hw_dir() { printf '%s/%s/hardware\n' "$DEVICES_DIR" "$1"; }
 
 kernel_out_dir() { printf '%s/%s/kernel\n' "$OUT_DIR" "$1"; }
 uboot_out_dir()  { printf '%s/%s/uboot\n'  "$OUT_DIR" "$1"; }

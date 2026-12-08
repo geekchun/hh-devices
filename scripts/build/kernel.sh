@@ -31,7 +31,7 @@ usage() {
     cat <<'EOF'
 Usage: kernel.sh --device NAME --version VERSION [options]
 
-  --device NAME      device directory name under devices/
+  --device NAME      board name (a directory under devices/)
   --version V        kernel version as in the branch name, e.g. v6.0
   --repo URL         kernel git repository (default: KERNEL_REPO from config)
   --defconfig NAME   override the defconfig name (default: <device>_defconfig)
@@ -71,7 +71,7 @@ done
 
 [ -n "$DEVICE" ]  || die "missing --device"
 [ -n "$VERSION" ] || die "missing --version"
-device_exists "$DEVICE" || die "device not found: $DEVICES_DIR/$DEVICE"
+device_exists "$DEVICE" || die "board not found: $DEVICES_DIR/$DEVICE"
 
 BRANCH="${DEVICE}-${VERSION}"
 SRC="${SRC_OPT:-$SRC_DIR/kernel-${DEVICE}-${VERSION}}"

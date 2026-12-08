@@ -136,7 +136,7 @@ defconfig_name() {
     printf '%s_defconfig\n' "${1//-/_}"
 }
 
-# devices/ 下的设备目录枚举
+# devices/ 下的板子目录枚举
 list_devices() {
     [ -d "$DEVICES_DIR" ] || die "devices directory not found: $DEVICES_DIR"
     find "$DEVICES_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort

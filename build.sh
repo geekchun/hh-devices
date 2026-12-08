@@ -65,7 +65,7 @@ Usage: ./build.sh [options]
 Run without options to use the interactive menu.
 
 Options:
-  --device NAME            device name (a directory under devices/)
+  --device NAME            board name (a directory under devices/)
   --target ITEM            full | uboot | kernel | rootfs | modules | image
   --uboot-version V        u-boot version, e.g. v2020.10
   --kernel-version V       kernel version, e.g. v6.0
@@ -85,7 +85,7 @@ Options:
   --skip-deps              do not install build dependencies
   --refresh                force refresh of the remote branch list
   --dry-run                only print what would be done
-  --list-devices           list devices under devices/
+  --list-devices           list boards under devices/
   --list-versions          list available versions (requires --device)
   -h, --help               show this help
 
@@ -218,7 +218,7 @@ fi
 
 if [ "$LIST_MODE" = versions ]; then
     [ -n "$DEVICE" ] || die "--list-versions requires --device"
-    device_exists "$DEVICE" || die "device not found: $DEVICES_DIR/$DEVICE"
+    device_exists "$DEVICE" || die "board not found: $DEVICES_DIR/$DEVICE"
     printf 'u-boot (%s):\n' "$UBOOT_REPO"
     list_versions "$UBOOT_REPO" "$DEVICE" | sed 's/^/  uboot-/'
     printf 'kernel (%s):\n' "$KERNEL_REPO"
@@ -284,7 +284,7 @@ _menu_index() {
 pick_device() {
     local devices=() args=() i=1 d idx
     mapfile -t devices < <(list_devices)
-    [ "${#devices[@]}" -gt 0 ] || die "no device directory found under $DEVICES_DIR"
+    [ "${#devices[@]}" -gt 0 ] || die "no board directory found under $DEVICES_DIR"
 
     MENU_DEFAULT=""
     for d in "${devices[@]}"; do
@@ -477,7 +477,7 @@ else
 fi
 
 # ----------------------------------------------------------------- 校验选择
-device_exists "$DEVICE" || die "device not found: $DEVICES_DIR/$DEVICE"
+device_exists "$DEVICE" || die "board not found: $DEVICES_DIR/$DEVICE"
 
 if [ "$DO_UBOOT" = 1 ]; then
     require_branch "$UBOOT_REPO" "$DEVICE" "$UBOOT_VERSION" "u-boot"
