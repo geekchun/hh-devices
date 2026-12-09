@@ -346,11 +346,6 @@ if [ -n "$PKGS_EXTRA" ]; then
 greeter-session=lightdm-gtk-greeter
 GREETER_EOF
 
-    # 登录界面外观：壁纸 + 屏幕键盘。
-    # 直接用 xfce 自带的壁纸（xfdesktop4-data 提供），不额外装壁纸包。
-    GREETER_BG=/usr/share/backgrounds/xfce/xfce-blue.jpg
-    [ -f "$GREETER_BG" ] || GREETER_BG="$(find /usr/share/backgrounds -maxdepth 2 -type f \
-        \( -name '*.jpg' -o -name '*.png' \) 2>/dev/null | sort | head -n1)"
     # user-background=false 是关键：默认 true 时 greeter 去读登录用户的 xfconf
     # 壁纸配置，全新系统还没有用户登录过，读不到 → 第一次开机登录界面是黑的，
     # 登录一次之后 xfdesktop 写入配置才恢复正常。
@@ -358,11 +353,21 @@ GREETER_EOF
     # a11y-states=+keyboard：开机就展开（平板没有物理键盘）。
     cat > /etc/lightdm/lightdm-gtk-greeter.conf <<GREETER_CONF
 [greeter]
-background=$GREETER_BG
 user-background=false
 keyboard=onboard
 a11y-states=+keyboard
 GREETER_CONF
+
+    # upower.service 自带 PrivateUsers=yes，需要内核 CONFIG_USER_NS。
+    # 三块板的 defconfig 目前都没开，upowerd 直接以 217/USER 退出，
+    # xfce4-power-manager 拿不到 UPower 的 D-Bus 接口，面板插件加载后立刻
+    # 退出，弹出 "power manager plugin unexpectedly left the panel"。
+    # 用 drop-in 关掉 PrivateUsers，不必为了这一项重编内核。
+    mkdir -p /etc/systemd/system/upower.service.d
+    cat > /etc/systemd/system/upower.service.d/10-no-private-users.conf <<'UPOWER_EOF'
+[Service]
+PrivateUsers=no
+UPOWER_EOF
 fi
 
 echo "[rootfs] configuring accounts"
