@@ -1,0 +1,2 @@
+# 板级额外包（rootfs-overlay.sh 在 chroot 里 apt install）
+# DHCP 由 systemd-networkd 负责（/etc/systemd/network/10-usb0.network），不需要 dhclient

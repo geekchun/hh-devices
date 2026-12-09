@@ -49,13 +49,12 @@ else
     log "已绑定 $UDC"
 fi
 
-# usb0 由 rndis 功能创建，等它出现再配 IP
+# usb0 由 rndis 功能创建，等它出现即可；地址交给 systemd-networkd 分配
+# （/etc/systemd/network/10-usb0.network，DHCP=ipv4）
 i=0
 while [ ! -e /sys/class/net/usb0 ] && [ "$i" -lt 20 ]; do
     sleep 0.5
     i=$((i + 1))
 done
 [ -e /sys/class/net/usb0 ] || { log "usb0 未出现"; exit 1; }
-ip link set usb0 up
-ip addr replace 192.168.137.1/24 dev usb0
-log "usb0 = 192.168.137.1/24"
+log "usb0 已就绪，等待 systemd-networkd 分配地址"

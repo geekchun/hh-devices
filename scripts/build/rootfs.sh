@@ -381,6 +381,50 @@ else
     echo "[rootfs] warning: group 'sudo' does not exist (package 'sudo' not installed), skipped"
 fi
 
+echo "[rootfs] configuring locale zh_CN.UTF-8"
+if command -v locale-gen >/dev/null 2>&1; then
+    # locales 包里只装了骨架，/etc/locale.gen 里 zh_CN 默认是注释掉的，
+    # 不跑 locale-gen 的话 /usr/lib/locale 下没有 zh_CN.UTF-8，
+    # 设 LANG=zh_CN.UTF-8 会直接报 "Cannot set locale"。
+    grep -q '^zh_CN.UTF-8' /etc/locale.gen 2>/dev/null \
+        || echo 'zh_CN.UTF-8 UTF-8' >>/etc/locale.gen
+    grep -q '^en_US.UTF-8' /etc/locale.gen 2>/dev/null \
+        || echo 'en_US.UTF-8 UTF-8' >>/etc/locale.gen
+    locale-gen
+fi
+cat > /etc/default/locale <<LOCALE_EOF
+LANG=zh_CN.UTF-8
+LANGUAGE=zh_CN:zh
+LOCALE_EOF
+
+echo "[rootfs] configuring fcitx5"
+# 输入法环境变量必须对所有程序生效：onboard 是 GTK3 程序，
+# 认的是 GTK_IM_MODULE；没有这几行时它打出来的永远只有英文。
+for kv in GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx; do
+    grep -qx "$kv" /etc/environment 2>/dev/null || echo "$kv" >>/etc/environment
+done
+# 系统级默认输入法配置：默认键盘 us，第二项 pinyin。
+# 写到 /etc/xdg 下是因为 fcitx5 会按 XDG_CONFIG_DIRS 搜索，
+# 用户自己还没配置时直接用它，省掉开机后手动添加拼音的痛苦。
+mkdir -p /etc/xdg/fcitx5
+cat > /etc/xdg/fcitx5/profile <<FCITX_EOF
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=pinyin
+Layout=
+
+[GroupOrder]
+0=Default
+FCITX_EOF
+
 echo "[rootfs] cleaning up"
 apt-get clean
 rm -rf /var/lib/apt/lists/*
