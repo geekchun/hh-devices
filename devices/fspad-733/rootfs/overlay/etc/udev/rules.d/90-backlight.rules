@@ -1,0 +1,5 @@
+# pwm-backlight 的 /sys/class/backlight/*/brightness 默认 root:root 0644，
+# 普通用户（包括桌面会话里的 xfce4-power-manager）写不进去。
+# 交给 systemd-logind 处理：TAG+="uaccess" 会为本地活跃会话的用户
+# 加一条 ACL，这样亮度滑块和 brightnessctl 都不需要 sudo。
+SUBSYSTEM=="backlight", ACTION=="add", TAG+="uaccess"
