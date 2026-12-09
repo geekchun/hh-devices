@@ -216,6 +216,23 @@ printf '%s\n' "$TARGET_HOSTNAME" | run_root tee "$TMP/etc/hostname" >/dev/null
 printf '127.0.0.1   localhost\n127.0.1.1   %s\n' "$TARGET_HOSTNAME" \
     | run_root tee "$TMP/etc/hosts" >/dev/null
 
+# ----------------------------------------------------------------- setuid 自检
+# 部分文件系统或跨层复制会静默丢弃 setuid 位，现象是普通用户执行 sudo 报
+# "/usr/bin/sudo must be owned by uid 0 and have the setuid bit set"，
+# 而这时 su 也已经不可用，只能回到构建机的镜像层面修。
+# 这里在收尾统一补齐，避免一次构建出来的镜像永久失去提权能力。
+for p in usr/bin/sudo usr/bin/su usr/bin/passwd usr/bin/chpasswd \
+         usr/bin/gpasswd usr/bin/chsh usr/bin/chfn usr/bin/newgrp \
+         usr/bin/mount usr/bin/umount usr/bin/fusermount3 usr/bin/pkexec \
+         usr/libexec/polkit-agent-helper-1 usr/lib/openssh/ssh-keysign \
+         usr/lib/dbus-1.0/dbus-daemon-launch-helper; do
+    [ -e "$TMP/$p" ] || continue
+    if [ ! -u "$TMP/$p" ]; then
+        run_root chmod u+s "$TMP/$p"
+        log_warn "setuid bit was missing on $p, restored"
+    fi
+done
+
 # ----------------------------------------------------------------- 原子替换
 if [ -d "$OUT" ]; then
     safe_rmrf "$OUT"
