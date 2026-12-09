@@ -73,6 +73,8 @@ PKGS_EXTRA=""
 if [ "$TYPE" = desktop ]; then
     PKGS_EXTRA="${ROOTFS_PKGS_DESKTOP[*]}"
 fi
+# 完整列表：配方单和 stamp 永远记录它；PKGS_EXTRA 在增量构建时会被换成差集
+PKGS_EXTRA_FULL="$PKGS_EXTRA"
 
 log_info "rootfs type  : $TYPE"
 log_info "ubuntu       : $VERSION ($UBUNTU_RELEASE) / $ARCH_OPT"
@@ -106,7 +108,7 @@ _rootfs_recipe() {
     printf 'mirror=%s\n'       "$UBUNTU_MIRROR"
     printf 'base_url=%s\n'     "$BASE_URL"
     printf 'pkgs=%s\n'         "$PKGS"
-    printf 'pkgs_extra=%s\n'   "$PKGS_EXTRA"
+    printf 'pkgs_extra=%s\n'   "$PKGS_EXTRA_FULL"
     # desktop = server + 桌面包：把 server 的配方一起算进来，
     # server 一变 desktop 的配方就跟着变，不会被静默复用旧底座
     if [ "$DERIVE_FROM_SERVER" = 1 ]; then
@@ -118,6 +120,31 @@ _rootfs_recipe() {
         fi
     fi
 }
+
+# $1 的每个包都在 $2 里？
+_pkgs_subset() {
+    local p
+    for p in $1; do
+        case " $2 " in
+            *" $p "*) ;;
+            *) return 1 ;;
+        esac
+    done
+    return 0
+}
+
+# $2 里不在 $1 中的包
+_pkgs_diff() {
+    local p out=""
+    for p in $2; do
+        case " $1 " in
+            *" $p "*) ;;
+            *) out="$out $p" ;;
+        esac
+    done
+    printf '%s' "${out# }"
+}
+
 RECIPE="$(_rootfs_recipe)"
 
 RECIPE_FRESH=0
@@ -126,9 +153,32 @@ if [ "$MAKE_TAR" = 1 ] && [ "$FORCE" != 1 ] && [ -s "$TAR_FILE" ] \
     RECIPE_FRESH=1
 fi
 
+# ----------------------------------------------------------------- 增量判断
+# 底座配方完全一致、且新包列表是旧列表的超集时，直接在上一版 desktop 上补差集；
+# 出现删包/换源/改 recipe_ver 就回退全量，保证"产物 == 配方"。
+INCREMENTAL=0
+PKGS_TO_INSTALL="$PKGS_EXTRA"
+if [ "$TYPE" = desktop ] && [ "$MAKE_TAR" = 1 ] && [ "$FORCE" != 1 ] \
+    && [ "$RECIPE_FRESH" != 1 ] && [ -s "$TAR_FILE" ] && [ -f "$STAMP_FILE" ]; then
+    _old_struct="$(grep -v '^pkgs_extra=' "$STAMP_FILE")"
+    _new_struct="$(_rootfs_recipe | grep -v '^pkgs_extra=')"
+    if [ "$_old_struct" = "$_new_struct" ]; then
+        _old_extra="$(sed -n 's/^pkgs_extra=//p' "$STAMP_FILE" | head -n1)"
+        if _pkgs_subset "$_old_extra" "$PKGS_EXTRA"; then
+            PKGS_TO_INSTALL="$(_pkgs_diff "$_old_extra" "$PKGS_EXTRA")"
+            if [ -n "$PKGS_TO_INSTALL" ]; then
+                INCREMENTAL=1
+            fi
+        fi
+    fi
+    unset _old_struct _new_struct _old_extra
+fi
+
 if [ "$DRY_RUN" = 1 ]; then
     if [ "$RECIPE_FRESH" = 1 ]; then
         log_info "[dry-run] base rootfs is up to date, nothing to do: $TAR_FILE"
+    elif [ "$INCREMENTAL" = 1 ]; then
+        log_info "[dry-run] would reuse $TAR_FILE and add: $PKGS_TO_INSTALL"
     else
         log_info "[dry-run] recipe changed or archive missing, would rebuild $TAR_FILE"
         if [ "$DERIVE_FROM_SERVER" = 1 ]; then
@@ -163,7 +213,7 @@ fi
 # ----------------------------------------------------------------- 0. 派生底座
 # desktop 不在源头重复下载解压：server 基础包就是它的前置层。
 # server 包不在就先按 server 配方做一份（同一脚本递归一次），再在其上装桌面。
-if [ "$DERIVE_FROM_SERVER" = 1 ]; then
+if [ "$DERIVE_FROM_SERVER" = 1 ] && [ "$INCREMENTAL" != 1 ]; then
     log_info "desktop is derived from the server base: $SERVER_TAR"
     TARGET_HOSTNAME="$TARGET_HOSTNAME" \
     TARGET_USER="$TARGET_USER" \
@@ -178,8 +228,8 @@ if [ "$DERIVE_FROM_SERVER" = 1 ]; then
 fi
 
 # ----------------------------------------------------------------- 1. 下载
-if [ "$DERIVE_FROM_SERVER" = 1 ]; then
-    log_info "skipping the upstream download (server base is reused)"
+if [ "$DERIVE_FROM_SERVER" = 1 ] || [ "$INCREMENTAL" = 1 ]; then
+    log_info "skipping the upstream download"
 else
     download "$URL" "$DL_DIR/$ARCHIVE"
     mkdir -p "$DL_DIR"
@@ -215,7 +265,11 @@ if [ -d "$DIR" ] && [ -n "$(run_root ls -A "$DIR" 2>/dev/null)" ]; then
     fi
 fi
 run_root mkdir -p "$DIR"
-if [ "$DERIVE_FROM_SERVER" = 1 ]; then
+if [ "$INCREMENTAL" = 1 ]; then
+    # 上一版 desktop 包当底座，只在它上面补装差集
+    log_info "extracting the previous desktop rootfs (incremental)"
+    run_root tar -xzf "$TAR_FILE" -C "$DIR" --numeric-owner --strip-components=1
+elif [ "$DERIVE_FROM_SERVER" = 1 ]; then
     # server 包里是 ubuntu-<ver>-server-<arch>/ 这一层，剥掉再铺到 desktop 目录
     log_info "extracting the server base rootfs"
     run_root tar -xzf "$SERVER_TAR" -C "$DIR" --numeric-owner --strip-components=1
@@ -243,7 +297,7 @@ ENV_LOCAL="$(mktemp)"
     printf 'RELEASE=%q\n'         "$UBUNTU_RELEASE"
     printf 'ROOTFS_TYPE=%q\n'     "$TYPE"
     printf 'PKGS=%q\n'            "$PKGS"
-    printf 'PKGS_EXTRA=%q\n'      "$PKGS_EXTRA"
+    printf 'PKGS_EXTRA=%q\n'      "$PKGS_TO_INSTALL"
     printf 'DERIVED=%q\n'         "$DERIVE_FROM_SERVER"
 } >"$ENV_LOCAL"
 
@@ -283,6 +337,32 @@ if [ -n "$PKGS_EXTRA" ]; then
     echo "[rootfs] installing desktop packages"
     echo "lightdm shared/default-x-display-manager select lightdm" | debconf-set-selections
     apt-get install -y $PKGS_EXTRA
+
+    # lightdm 编译期默认 greeter-session 是 lightdm-gtk-greeter。不显式装这个包时
+    # apt 会挑 unity-greeter，它在 xfce 环境里起不来，开机只剩黑屏 + 鼠标箭头。
+    mkdir -p /etc/lightdm/lightdm.conf.d
+    cat > /etc/lightdm/lightdm.conf.d/50-hh-greeter.conf <<GREETER_EOF
+[Seat:*]
+greeter-session=lightdm-gtk-greeter
+GREETER_EOF
+
+    # 登录界面外观：壁纸 + 屏幕键盘。
+    # 直接用 xfce 自带的壁纸（xfdesktop4-data 提供），不额外装壁纸包。
+    GREETER_BG=/usr/share/backgrounds/xfce/xfce-blue.jpg
+    [ -f "$GREETER_BG" ] || GREETER_BG="$(find /usr/share/backgrounds -maxdepth 2 -type f \
+        \( -name '*.jpg' -o -name '*.png' \) 2>/dev/null | sort | head -n1)"
+    # user-background=false 是关键：默认 true 时 greeter 去读登录用户的 xfconf
+    # 壁纸配置，全新系统还没有用户登录过，读不到 → 第一次开机登录界面是黑的，
+    # 登录一次之后 xfdesktop 写入配置才恢复正常。
+    # keyboard=onboard：greeter 自己拉起并定位虚拟键盘；
+    # a11y-states=+keyboard：开机就展开（平板没有物理键盘）。
+    cat > /etc/lightdm/lightdm-gtk-greeter.conf <<GREETER_CONF
+[greeter]
+background=$GREETER_BG
+user-background=false
+keyboard=onboard
+a11y-states=+keyboard
+GREETER_CONF
 fi
 
 echo "[rootfs] configuring accounts"
@@ -326,8 +406,10 @@ if [ "$MAKE_TAR" = 1 ]; then
     log_info "packing $TAR_FILE"
     # 目录用普通权限建（属主是构建用户），tar 本身用 root 写
     mkdir -p "$OUT_DIR/rootfs"
+    # 先写临时文件再 mv：增量模式下 TAR_FILE 同时是解压来源，中途失败不能把它写坏
     run_root tar --numeric-owner --xattrs --xattrs-include='*' --acls \
-        -C "$OUT_DIR/rootfs" -czf "$TAR_FILE" "$(basename "$DIR")"
+        -C "$OUT_DIR/rootfs" -czf "$TAR_FILE.tmp" "$(basename "$DIR")"
+    run_root mv -f "$TAR_FILE.tmp" "$TAR_FILE"
     # 目录可能是旧构建留下的 root 属主，写 stamp 统一走 root
     printf '%s\n' "$RECIPE" | run_root tee "$STAMP_FILE" >/dev/null
     log_success "rootfs archive: $TAR_FILE"
