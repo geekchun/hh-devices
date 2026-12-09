@@ -87,7 +87,7 @@ fi
 # ----------------------------------------------------------------- 配方单
 # 基础包 = 目录 + tar.gz + .stamp。stamp 记录"这份包是怎么做出来的"，
 # 配方不变就直接复用；绝不靠"文件在不在"判断（那样改了包列表也不会重建）。
-ROOTFS_RECIPE_VER=1     # 改动下面 setup 脚本的逻辑时手动 +1
+ROOTFS_RECIPE_VER=2     # 改动下面 setup 脚本的逻辑时手动 +1
 TAR_FILE="$OUT_DIR/rootfs/ubuntu-${VERSION}-${TYPE}-${ARCH_OPT}.tar.gz"
 STAMP_FILE="$TAR_FILE.stamp"
 
