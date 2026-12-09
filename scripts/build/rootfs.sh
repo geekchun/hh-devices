@@ -381,20 +381,19 @@ else
     echo "[rootfs] warning: group 'sudo' does not exist (package 'sudo' not installed), skipped"
 fi
 
-echo "[rootfs] configuring locale zh_CN.UTF-8"
+echo "[rootfs] configuring locale en_US.UTF-8"
 if command -v locale-gen >/dev/null 2>&1; then
-    # locales 包里只装了骨架，/etc/locale.gen 里 zh_CN 默认是注释掉的，
-    # 不跑 locale-gen 的话 /usr/lib/locale 下没有 zh_CN.UTF-8，
-    # 设 LANG=zh_CN.UTF-8 会直接报 "Cannot set locale"。
-    grep -q '^zh_CN.UTF-8' /etc/locale.gen 2>/dev/null \
-        || echo 'zh_CN.UTF-8 UTF-8' >>/etc/locale.gen
+    # 界面用英文，但编码必须是 UTF-8：LANG=en_US.UTF-8 下中文文件名
+    # 才能正常显示，换成 C/POSIX 会直接乱码。
+    # locales 包只带骨架，/etc/locale.gen 里默认全被注释，不跑 locale-gen
+    # 就没有 /usr/lib/locale/en_US.UTF-8。
     grep -q '^en_US.UTF-8' /etc/locale.gen 2>/dev/null \
         || echo 'en_US.UTF-8 UTF-8' >>/etc/locale.gen
     locale-gen
 fi
 cat > /etc/default/locale <<LOCALE_EOF
-LANG=zh_CN.UTF-8
-LANGUAGE=zh_CN:zh
+LANG=en_US.UTF-8
+LANGUAGE=en_US:en
 LOCALE_EOF
 
 echo "[rootfs] configuring fcitx5"
