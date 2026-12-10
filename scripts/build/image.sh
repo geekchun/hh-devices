@@ -36,7 +36,7 @@ BOARD_DTB_NAME="${DTB_NAME:-}"
 SIZE_MIB="${IMAGE_SIZE_MIB:-0}"
 BOOT_MIB=16
 ROOT_DEV="/dev/mmcblk0p2"
-CONSOLE="ttyS0,115200"
+CONSOLE="tty0"
 # 参数解析会 shift 干净，提权重入时要用原始的一份
 ORIG_ARGS=("$@")
 
@@ -57,7 +57,7 @@ Usage: image.sh --device NAME [options]
   --size MiB         total image size (default: computed from the rootfs size)
   --boot-size MiB    FAT boot partition size (default: 16)
   --root-dev DEV     kernel root= argument (default: /dev/mmcblk0p2)
-  --console SPEC     kernel console= argument (default: ttyS0,115200)
+  --console SPEC     kernel console= argument (default: tty0)
 EOF
     exit 0
 }
@@ -225,7 +225,7 @@ log_info "kernel           : $KERNEL_DIR/$KERNEL_IMAGE"
 log_info "dtb              : $DTB_NAME"
 log_info "rootfs           : $SRC_ROOTFS (${ROOTFS_USED_MIB}MiB used)"
 log_info "size             : ${SIZE_MIB}MiB (boot ${BOOT_MIB}MiB + root $((SIZE_MIB - 1 - BOOT_MIB))MiB)"
-log_info "kernel args      : console=$CONSOLE root=$ROOT_DEV rootwait rootfstype=ext4"
+log_info "kernel args      : console=$CONSOLE root=$ROOT_DEV rootwait rootfstype=ext4 rw"
 
 if [ "$DRY_RUN" = 1 ]; then
     log_info "[dry-run] sfdisk: 1M,${BOOT_MIB}M,c + remaining ext4; u-boot at 8KiB; $KERNEL_IMAGE/dtb/boot.scr -> p1; rootfs -> p2"
